@@ -110,11 +110,11 @@ class _MoviePilotV3Bridge:
         year_q = str(getattr(mediainfo, "year", "") or item.year)
         type_q = "电视剧" if rec_type == "tv" else "电影"
         if tmdb_id:
-            mp_detail = f"#/media?mediaid=tmdb:{tmdb_id}&title={title_q}&year={year_q}&type={type_q}"
+            mp_detail = f"#/media?media_source=themoviedb&media_id={tmdb_id}&title={title_q}&year={year_q}&type={type_q}"
         elif douban_id:
-            mp_detail = f"#/media?mediaid=douban:{douban_id}&title={title_q}&year={year_q}&type={type_q}"
+            mp_detail = f"#/media?media_source=douban&media_id={douban_id}&title={title_q}&year={year_q}&type={type_q}"
         elif bangumi_id:
-            mp_detail = f"#/media?mediaid=bangumi:{bangumi_id}&title={title_q}&year={year_q}&type={type_q}"
+            mp_detail = f"#/media?media_source=bangumi&media_id={bangumi_id}&title={title_q}&year={year_q}&type={type_q}"
 
         season = item.season
         if rec_type == "tv" and not season:
@@ -210,7 +210,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png"
-    plugin_version = "3.1.5"
+    plugin_version = "3.1.6"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -513,11 +513,11 @@ class RankingSubscribe(_PluginBase):
             year = str(item.get("year") or "")
             type_cn = "电视剧" if item.get("media_type") == "tv" else "电影"
             if item.get("tmdb_id"):
-                href = f"#/media?mediaid=tmdb:{item['tmdb_id']}&title={quote(title)}&year={quote(year)}&type={quote(type_cn)}"
+                href = f"#/media?media_source=themoviedb&media_id={item['tmdb_id']}&title={quote(title)}&year={quote(year)}&type={quote(type_cn)}"
             elif item.get("douban_id"):
-                href = f"#/media?mediaid=douban:{item['douban_id']}&title={quote(title)}&year={quote(year)}&type={quote(type_cn)}"
+                href = f"#/media?media_source=douban&media_id={item['douban_id']}&title={quote(title)}&year={quote(year)}&type={quote(type_cn)}"
             elif item.get("bangumi_id"):
-                href = f"#/media?mediaid=bangumi:{item['bangumi_id']}&title={quote(title)}&year={quote(year)}&type={quote(type_cn)}"
+                href = f"#/media?media_source=bangumi&media_id={item['bangumi_id']}&title={quote(title)}&year={quote(year)}&type={quote(type_cn)}"
             else:
                 href = item.get("detail_url") or ""
         item["mp_href"] = href

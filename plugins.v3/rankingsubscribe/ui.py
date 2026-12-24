@@ -109,7 +109,7 @@ def _build_item_card(item: Dict[str, Any], rank_idx: int = 0) -> Dict[str, Any]:
         meta_parts.append(source_tag)
     meta_line = " · ".join(meta_parts) if meta_parts else (source_tag or "暂无评分")
 
-    # 组装 MoviePilot 内部媒体详情页 Hash 路由（#/media?mediaid=...），兼容已有缓存
+    # 组装 MoviePilot V3 内部媒体详情页 Hash 路由（media_source + media_id）
     href = item.get("mp_detail_path") or ""
     if href.startswith("/media"):
         href = f"#{href}"
@@ -118,11 +118,11 @@ def _build_item_card(item: Dict[str, Any], rank_idx: int = 0) -> Dict[str, Any]:
         t_enc = quote(title)
         y_enc = quote(str(year)) if year else ""
         if item.get("tmdb_id"):
-            href = f"#/media?mediaid=tmdb:{item['tmdb_id']}&title={t_enc}&year={y_enc}&type={quote(type_cn)}"
+            href = f"#/media?media_source=themoviedb&media_id={item['tmdb_id']}&title={t_enc}&year={y_enc}&type={quote(type_cn)}"
         elif item.get("douban_id"):
-            href = f"#/media?mediaid=douban:{item['douban_id']}&title={t_enc}&year={y_enc}&type={quote(type_cn)}"
+            href = f"#/media?media_source=douban&media_id={item['douban_id']}&title={t_enc}&year={y_enc}&type={quote(type_cn)}"
         elif item.get("bangumi_id"):
-            href = f"#/media?mediaid=bangumi:{item['bangumi_id']}&title={t_enc}&year={y_enc}&type={quote(type_cn)}"
+            href = f"#/media?media_source=bangumi&media_id={item['bangumi_id']}&title={t_enc}&year={y_enc}&type={quote(type_cn)}"
         else:
             href = item.get("detail_url") or ""
 
