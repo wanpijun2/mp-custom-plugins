@@ -520,6 +520,71 @@ class TestRankingSubscribe(unittest.TestCase):
         self.assertEqual(items["仅订阅电影"]["status"], "subscribed")
         self.assertEqual(bridge.created, [])
 
+    def test_10_no_resubscribe_after_cancel(self):
+        class CancelBridge(FakeMediaBridge):
+            def recognize(self, item):
+                return {
+                    "tmdb_id": item.tmdb_id,
+                    "title": item.title,
+                    "year": item.year or "2026",
+                    "media_type": item.media_type,
+                    "season": item.season,
+                    "confident": True,
+                }
+
+            def media_library_exists(self, recognized):
+                return False
+
+            def subscribe_exists(self, recognized, item):
+                return False
+
+        bridge = CancelBridge()
+        rss_s2 = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>TV</title>
+<item><title>家族计划 S02 (2024)</title><link>https://www.themoviedb.org/tv/236356</link><guid>tmdb-tv-236356</guid><description>TMDB 7.5</description></item>
+</channel></rss>"""
+        rss_s3 = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>TV</title>
+<item><title>家族计划 S03 (2024)</title><link>https://www.themoviedb.org/tv/236356</link><guid>tmdb-tv-236356</guid><description>TMDB 7.8</description></item>
+</channel></rss>"""
+        feed = FeedConfig(
+            id="tv_kr",
+            name="韩剧",
+            section="tv",
+            source="tmdb",
+            media_type="tv",
+            url="https://demo.workers.dev/tv?origin=KR&season=1&limit=5",
+            enabled=True,
+            subscribe=True,
+        )
+        svc1 = RankingSyncService(
+            config={"worker_base_url": "https://demo.workers.dev", "auto_subscribe": True},
+            bridge=bridge,
+            http_get=lambda url, timeout=15: FakeResponse(200, rss_s2),
+            http_request=lambda *a, **kw: FakeResponse(200, json_data={}),
+        )
+        # 1. 首次自动订阅 S02 成功
+        s1 = svc1.run_feeds([feed], previously_subscribed_keys=[])
+        self.assertEqual(len(bridge.created), 1)
+        saved_keys = s1["newly_subscribed_keys"]
+        self.assertTrue(any(k.endswith(":s2") for k in saved_keys))
+
+        # 2. 用户在 MP 取消订阅 S02 后再次刷新：命中历史键，不再自动回订
+        s2 = svc1.run_feeds([feed], previously_subscribed_keys=saved_keys)
+        self.assertEqual(len(bridge.created), 1)
+        self.assertEqual(s2["feeds"][0]["items"][0]["status"], "skipped")
+
+        # 3. 后续出 S03 新季：不受 S02 取消影响，正常自动订阅
+        svc3 = RankingSyncService(
+            config={"worker_base_url": "https://demo.workers.dev", "auto_subscribe": True},
+            bridge=bridge,
+            http_get=lambda url, timeout=15: FakeResponse(200, rss_s3),
+            http_request=lambda *a, **kw: FakeResponse(200, json_data={}),
+        )
+        s3 = svc3.run_feeds([feed], previously_subscribed_keys=saved_keys)
+        self.assertEqual(len(bridge.created), 2)
+        self.assertEqual(s3["feeds"][0]["items"][0]["status"], "subscribed")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

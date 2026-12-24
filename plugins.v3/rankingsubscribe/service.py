@@ -4,7 +4,7 @@
 
 from datetime import datetime
 import json
-from typing import Any, Callable, Dict, List, Optional, Protocol, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Set, Tuple
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
 from .bangumi_client import BangumiClient
@@ -235,6 +235,15 @@ def _to_int(val: Any) -> Optional[int]:
         return None
 
 
+def subscribe_history_keys(item: RankingItem) -> List[str]:
+    """生成用于「防止取消订阅后反复回订」的唯一键（剧集带季号，避免拦截后续新季）。"""
+    base_keys = item.dedup_keys()
+    if item.media_type == "tv" and item.season:
+        suffix = f":s{int(item.season)}"
+        return [f"{k}{suffix}" for k in base_keys]
+    return base_keys
+
+
 class RankingSyncService:
     """核心榜单刷新与订阅编排器"""
 
@@ -267,6 +276,7 @@ class RankingSyncService:
         self,
         feeds: List[FeedConfig],
         existing_pending: Optional[List[Dict[str, Any]]] = None,
+        previously_subscribed_keys: Optional[Iterable[str]] = None,
     ) -> Dict[str, Any]:
         """
         执行指定榜单列表刷新，跨榜单按优先级去重，单个榜单失败不影响其余榜单。
@@ -283,6 +293,8 @@ class RankingSyncService:
 
         # 跨榜单去重索引：dedup_key -> 已处理的 RankingItem（记录全部来源榜单）
         seen_map: Dict[str, RankingItem] = {}
+        prev_sub_keys: Set[str] = set(previously_subscribed_keys or [])
+        newly_sub_keys: List[str] = []
         feed_records: List[FeedRunRecord] = []
         pending_confirm: Dict[str, Dict[str, Any]] = {
             p["primary_key"]: p for p in (existing_pending or []) if isinstance(p, dict) and p.get("primary_key")
@@ -354,6 +366,8 @@ class RankingSyncService:
                         only_movie=only_movie,
                         min_rating=bgm_min_rating if feed.source == SOURCE_BANGUMI else min_rating,
                         min_votes=bgm_min_votes if feed.source == SOURCE_BANGUMI else min_votes,
+                        prev_sub_keys=prev_sub_keys,
+                        newly_sub_keys=newly_sub_keys,
                     )
                     record.items.append(item.to_dict())
 
@@ -378,6 +392,7 @@ class RankingSyncService:
             "feeds": [r.to_dict() for r in feed_records],
             "pending_confirm": list(pending_confirm.values()),
             "failed_items": failed_items,
+            "newly_subscribed_keys": newly_sub_keys,
         }
         return summary
 
@@ -423,6 +438,8 @@ class RankingSyncService:
         only_movie: bool,
         min_rating: Optional[float],
         min_votes: Optional[int],
+        prev_sub_keys: Optional[Set[str]] = None,
+        newly_sub_keys: Optional[List[str]] = None,
     ) -> None:
         # 1. 类型过滤
         if only_movie and item.media_type != "movie":
@@ -546,12 +563,24 @@ class RankingSyncService:
             record.exists_count += 1
             return
 
+        # 7.5 防止用户手动取消订阅后，定时刷新反复自动回订
+        hist_keys = subscribe_history_keys(item)
+        if prev_sub_keys and any(k in prev_sub_keys for k in hist_keys):
+            item.status = "skipped"
+            item.reason = "历史已订阅过（取消后不再自动回订）"
+            record.exists_count += 1
+            return
+
         # 8. 创建订阅
         ok, msg = self.bridge.add_subscribe(recognized, item)
         if ok:
             item.status = "subscribed"
             item.reason = msg or "新增订阅成功"
             record.subscribed_count += 1
+            if prev_sub_keys is not None:
+                prev_sub_keys.update(hist_keys)
+            if newly_sub_keys is not None:
+                newly_sub_keys.extend(hist_keys)
         else:
             item.status = "failed"
             item.reason = msg or "创建订阅失败"

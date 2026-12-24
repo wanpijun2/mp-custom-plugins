@@ -43,6 +43,7 @@ from .service import (
     append_history,
     build_effective_feeds,
     format_summary_notification,
+    subscribe_history_keys,
 )
 from .ui import _resolve_poster_url, build_form
 
@@ -288,7 +289,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe.svg"
-    plugin_version = "3.4.1"
+    plugin_version = "3.4.2"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -299,6 +300,7 @@ class RankingSubscribe(_PluginBase):
     _DATA_KEY_LATEST = "latest_summary"
     _DATA_KEY_HISTORY = "run_history"
     _DATA_KEY_SUBSCRIPTION_HISTORY = "subscription_history"
+    _DATA_KEY_SUBSCRIBED_KEYS = "subscribed_keys"
     _DATA_KEY_PENDING = "pending_confirm"
 
     def __init__(self):
@@ -491,13 +493,50 @@ class RankingSubscribe(_PluginBase):
             logger=logger,
         )
 
+    def _load_subscribed_keys(self) -> List[str]:
+        """读取历史上所有已订阅过的去重键（同时兼容合并旧的 subscription_history）。"""
+        keys: List[str] = [
+            str(k) for k in (self.get_data(self._DATA_KEY_SUBSCRIBED_KEYS) or []) if k
+        ]
+        seen = set(keys)
+        for entry in self.get_data(self._DATA_KEY_SUBSCRIPTION_HISTORY) or []:
+            if not isinstance(entry, dict) or not entry.get("title"):
+                continue
+            try:
+                it = RankingItem(**{k: entry[k] for k in RankingItem.__dataclass_fields__ if k in entry})
+                for hk in subscribe_history_keys(it):
+                    if hk not in seen:
+                        seen.add(hk)
+                        keys.append(hk)
+            except Exception:
+                continue
+        return keys
+
+    def _record_subscribed_keys(self, new_keys: List[str]) -> None:
+        if not new_keys:
+            return
+        existing = [str(k) for k in (self.get_data(self._DATA_KEY_SUBSCRIBED_KEYS) or []) if k]
+        seen = set(existing)
+        for k in new_keys:
+            if k and k not in seen:
+                seen.add(k)
+                existing.append(k)
+        # 上限保留最近 2000 个键，控制存储体积
+        self.save_data(self._DATA_KEY_SUBSCRIBED_KEYS, existing[-2000:])
+
     def _execute_feeds(self, target_feeds, send_notify: bool = True) -> Dict[str, Any]:
         if not self._lock.acquire(blocking=False):
             return {"success": False, "message": "已有刷新任务正在执行，请稍后再试"}
         try:
             service = self._build_service()
             existing_pending = self.get_data(self._DATA_KEY_PENDING) or []
-            summary = service.run_feeds(target_feeds, existing_pending=existing_pending)
+            prev_sub_keys = self._load_subscribed_keys()
+            summary = service.run_feeds(
+                target_feeds,
+                existing_pending=existing_pending,
+                previously_subscribed_keys=prev_sub_keys,
+            )
+            self._record_subscribed_keys(summary.get("newly_subscribed_keys") or [])
 
             # 合并到 latest_summary（单榜/单区刷新时保留其他榜单最新状态）
             prev_latest = self.get_data(self._DATA_KEY_LATEST) or {}
@@ -877,6 +916,7 @@ class RankingSubscribe(_PluginBase):
         manual_entry["subscribed_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         old_subscriptions = self.get_data(self._DATA_KEY_SUBSCRIPTION_HISTORY) or []
         self.save_data(self._DATA_KEY_SUBSCRIPTION_HISTORY, [manual_entry] + old_subscriptions[:49])
+        self._record_subscribed_keys(subscribe_history_keys(item))
         return self._resp(True, f"已添加订阅：《{title}》", {"status": "subscribed"})
 
     def api_refresh_all(self) -> Dict[str, Any]:
