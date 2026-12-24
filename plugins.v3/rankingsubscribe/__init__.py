@@ -210,7 +210,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png"
-    plugin_version = "3.3.2"
+    plugin_version = "3.3.3"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -699,6 +699,17 @@ class RankingSubscribe(_PluginBase):
             for f in (latest.get("feeds") or [])
             if f.get("failed_count", 0) > 0 or f.get("error")
         }
+        # 首页日历展示的是历史刷新记录。当前 latest 已被后续成功刷新覆盖时，
+        # 仍从最近 30 次历史中找出失败榜单，允许用户直接重试。
+        if not failed_ids:
+            history = self.get_data(self._DATA_KEY_HISTORY) or []
+            for summary in history[:30]:
+                for feed in (summary.get("feeds") or []):
+                    if isinstance(feed, dict) and (
+                        feed.get("failed_count", 0) > 0 or feed.get("error")
+                    ):
+                        if feed.get("feed_id"):
+                            failed_ids.add(feed["feed_id"])
         if not failed_ids:
             return self._resp(True, "当前没有需要重试的失败榜单")
         feeds = [f for f in build_effective_feeds(self._config) if f.id in failed_ids]

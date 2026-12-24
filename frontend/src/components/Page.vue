@@ -155,6 +155,14 @@
             <span>已存在 {{ selectedCalendarExistsCount }} 部</span>
             <span v-if="selectedCalendarFailedCount" class="rs-text-err" title="未能匹配到 MoviePilot 媒体">识别失败 {{ selectedCalendarFailedCount }} 部</span>
             <span v-if="selectedCalendarFailedCount" class="rs-calendar-help">未匹配到 MoviePilot 媒体，可点顶部“重试失败”</span>
+            <button
+              v-if="selectedCalendarFailedCount"
+              class="rs-btn rs-btn--sm rs-btn--warn rs-calendar-retry"
+              :disabled="busy || state.refreshing"
+              @click="triggerRefresh('retry_failed')"
+            >
+              重试失败榜单
+            </button>
           </div>
         </section>
 
@@ -1699,6 +1707,7 @@ body.dark .rs-tab.is-active { background: #252d3d; }
 .rs-calendar-summary { align-items: center; }
 .rs-calendar-summary .rs-text-err { padding: 3px 8px; border-radius: 999px; background: rgba(239, 68, 68, .10); }
 .rs-calendar-help { color: var(--rs-muted); font-size: 10px; }
+.rs-calendar-retry { margin-left: auto; }
 .rs-dashboard-total { padding: 4px 9px; border-radius: 999px; background: var(--rs-soft); }
 .rs-subscription-row { min-height: 50px; }
 </style>
