@@ -447,7 +447,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
-const BUILD_VERSION = '3.3.14'
+const BUILD_VERSION = '3.3.15'
 
 const props = defineProps({
   api: { type: [Object, Function], required: true },
@@ -1670,6 +1670,10 @@ html.v-theme--dark .rs-dashboard-card,
 html[data-color-scheme="dark"] .rs-dashboard-card,
 html[data-theme="dark"] .rs-dashboard-card,
 body.dark .rs-dashboard-card { background: #1b2230; border-color: rgba(226, 232, 240, .14); }
+body.v-theme--dark .rs-dashboard-card,
+.v-theme--dark .rs-dashboard-card,
+body.theme--dark .rs-dashboard-card,
+.theme--dark .rs-dashboard-card { background: #1b2230; border-color: rgba(226, 232, 240, .14); }
 html.v-theme--dark .rs-calendar-day,
 html[data-color-scheme="dark"] .rs-calendar-day,
 html[data-theme="dark"] .rs-calendar-day,
@@ -1698,6 +1702,14 @@ html[data-theme="dark"] .rs-subscription-row,
 html[data-theme="dark"] .rs-run-row,
 body.dark .rs-subscription-row,
 body.dark .rs-run-row { border-color: rgba(226, 232, 240, .12); }
+body.v-theme--dark .rs-subscription-row,
+.v-theme--dark .rs-subscription-row,
+body.theme--dark .rs-subscription-row,
+.theme--dark .rs-subscription-row,
+body.v-theme--dark .rs-run-row,
+.v-theme--dark .rs-run-row,
+body.theme--dark .rs-run-row,
+.theme--dark .rs-run-row { border-color: rgba(226, 232, 240, .12); }
 html.v-theme--dark .rs-tab.is-active,
 html[data-color-scheme="dark"] .rs-tab.is-active,
 html[data-theme="dark"] .rs-tab.is-active,

@@ -584,10 +584,25 @@ onMounted(() => {
 :global(html[data-color-scheme="dark"]) .rsc-feed-group--mix,
 :global(html[data-theme="dark"]) .rsc-feed-group--mix,
 :global(body.dark) .rsc-feed-group--mix { --group-bg: rgba(124, 58, 237, .14); --group-border: rgba(167, 139, 250, .30); }
+/* MoviePilot 也可能把深色主题类挂在 body 或应用根节点，而不是 html。 */
+:global(body.v-theme--dark) .rsc-feed-group,
+:global(.v-theme--dark) .rsc-feed-group,
+:global(body.theme--dark) .rsc-feed-group,
+:global(.theme--dark) .rsc-feed-group { --group-bg: rgba(30, 36, 48, .88); --group-border: rgba(226, 232, 240, .14); }
+:global(body.v-theme--dark) .rsc-feed-group--tmdb,
+:global(.v-theme--dark) .rsc-feed-group--tmdb { --group-bg: rgba(37, 99, 235, .16); --group-border: rgba(96, 165, 250, .34); }
+:global(body.v-theme--dark) .rsc-feed-group--douban,
+:global(.v-theme--dark) .rsc-feed-group--douban { --group-bg: rgba(5, 150, 105, .16); --group-border: rgba(52, 211, 153, .32); }
+:global(body.v-theme--dark) .rsc-feed-group--mix,
+:global(.v-theme--dark) .rsc-feed-group--mix { --group-bg: rgba(124, 58, 237, .17); --group-border: rgba(167, 139, 250, .34); }
 :global(html.v-theme--dark) .rsc-check-card,
 :global(html[data-color-scheme="dark"]) .rsc-check-card,
 :global(html[data-theme="dark"]) .rsc-check-card,
 :global(body.dark) .rsc-check-card { background: rgba(30, 36, 48, .88); border-color: rgba(226, 232, 240, .14); }
+ :global(body.v-theme--dark) .rsc-check-card,
+:global(.v-theme--dark) .rsc-check-card,
+:global(body.theme--dark) .rsc-check-card,
+:global(.theme--dark) .rsc-check-card { background: rgba(30, 36, 48, .88); border-color: rgba(226, 232, 240, .14); color: #eef2f7; }
 :global(html.v-theme--dark) .rsc-check-card:hover,
 :global(html.v-theme--dark) .rsc-check-card:has(input:checked),
 :global(html[data-color-scheme="dark"]) .rsc-check-card:hover,
