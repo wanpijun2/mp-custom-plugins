@@ -1,0 +1,931 @@
+"""
+榜单订阅助手 - MoviePilot V3 原生 Vuetify 页面与表单构建器
+不引入任何外部前端框架，全部使用 MoviePilot 插件原生 Vuetify Schema。
+"""
+
+from typing import Any, Dict, List, Tuple
+
+from .models import FeedConfig, mask_url
+from .presets import (
+    DEFAULT_BANGUMI_API_BASE,
+    DEFAULT_CRON,
+    DEFAULT_WORKER_BASE_URL,
+    PRESET_BANGUMI_FEEDS,
+    PRESET_MOVIE_FEEDS,
+    PRESET_TV_FEEDS,
+    SECTION_BANGUMI,
+    SECTION_MOVIE,
+    SECTION_TV,
+)
+
+STATUS_META: Dict[str, Tuple[str, str]] = {
+    "subscribed": ("新增订阅", "success"),
+    "exists": ("已存在", "info"),
+    "skipped": ("仅展示", "secondary"),
+    "filtered": ("已过滤", "warning"),
+    "pending_confirm": ("待确认", "purple"),
+    "failed": ("失败", "error"),
+}
+
+SOURCE_LABELS: Dict[str, str] = {
+    "tmdb": "TMDB",
+    "douban": "豆瓣",
+    "mix": "TMDB+豆瓣",
+    "bangumi": "BangumiTV",
+    "custom": "自定义 RSS",
+}
+
+PLACEHOLDER_POSTER = "https://via.placeholder.com/300x450?text=No+Poster"
+
+
+def _stat_card(title: str, value: Any, color: str = "primary") -> Dict[str, Any]:
+    return {
+        "component": "VCol",
+        "props": {"cols": 6, "sm": 4, "md": 2},
+        "content": [
+            {
+                "component": "VCard",
+                "props": {"variant": "tonal", "color": color, "class": "pa-3 text-center"},
+                "content": [
+                    {
+                        "component": "div",
+                        "props": {"class": "text-caption text-medium-emphasis"},
+                        "text": title,
+                    },
+                    {
+                        "component": "div",
+                        "props": {"class": "text-h6 font-weight-bold mt-1"},
+                        "text": str(value),
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def _build_item_card(item: Dict[str, Any]) -> Dict[str, Any]:
+    status = item.get("status") or "pending"
+    status_text, status_color = STATUS_META.get(status, ("未知", "secondary"))
+    title = item.get("title") or "未知标题"
+    orig = item.get("original_title") or ""
+    year = item.get("year") or ""
+    poster = item.get("poster") or PLACEHOLDER_POSTER
+    mtype_label = "剧集" if item.get("media_type") == "tv" else "电影"
+    if item.get("media_type") == "tv" and item.get("season"):
+        mtype_label = f"剧集 S{int(item['season']):02d}"
+
+    # 评分展示：TMDB / 豆瓣 / Bangumi 分开标明，不混为一个评分
+    rating_parts: List[str] = []
+    if item.get("tmdb_rating"):
+        rating_parts.append(f"TMDB {float(item['tmdb_rating']):.1f}")
+    if item.get("douban_rating"):
+        rating_parts.append(f"豆瓣 {float(item['douban_rating']):.1f}")
+    if item.get("bangumi_rating"):
+        rating_parts.append(f"BGM {float(item['bangumi_rating']):.1f}")
+    if not rating_parts and item.get("rating"):
+        rating_parts.append(f"评分 {float(item['rating']):.1f}")
+    if item.get("rating_count"):
+        rating_parts.append(f"{item['rating_count']}人")
+    if item.get("rank"):
+        rating_parts.append(f"#{item['rank']}")
+    rating_line = " · ".join(rating_parts) if rating_parts else "暂无评分"
+
+    source_feeds = item.get("source_feeds") or []
+    multi_badge = len(source_feeds) > 1
+    reason = item.get("reason") or ""
+
+    href = item.get("mp_detail_path") or item.get("detail_url") or ""
+    card_props: Dict[str, Any] = {
+        "variant": "outlined",
+        "class": "h-100 d-flex flex-column",
+    }
+    if href:
+        card_props["href"] = href
+        if href.startswith("http"):
+            card_props["target"] = "_blank"
+
+    chips: List[Dict[str, Any]] = [
+        {
+            "component": "VChip",
+            "props": {"size": "x-small", "color": status_color, "class": "mr-1 mb-1"},
+            "text": status_text,
+        },
+        {
+            "component": "VChip",
+            "props": {"size": "x-small", "variant": "outlined", "class": "mr-1 mb-1"},
+            "text": mtype_label,
+        },
+    ]
+    if multi_badge:
+        chips.append(
+            {
+                "component": "VChip",
+                "props": {"size": "x-small", "color": "teal", "class": "mr-1 mb-1"},
+                "text": "来自多个榜单",
+            }
+        )
+    if item.get("airing_status") == "airing":
+        chips.append(
+            {
+                "component": "VChip",
+                "props": {"size": "x-small", "color": "indigo", "class": "mr-1 mb-1"},
+                "text": "在播",
+            }
+        )
+    elif item.get("airing_status") == "ended":
+        chips.append(
+            {
+                "component": "VChip",
+                "props": {"size": "x-small", "color": "grey", "class": "mr-1 mb-1"},
+                "text": "已完结",
+            }
+        )
+
+    body_lines: List[Dict[str, Any]] = [
+        {
+            "component": "div",
+            "props": {"class": "text-subtitle-2 font-weight-bold text-truncate"},
+            "text": f"{title} ({year})" if year else title,
+        }
+    ]
+    if orig:
+        body_lines.append(
+            {
+                "component": "div",
+                "props": {"class": "text-caption text-medium-emphasis text-truncate"},
+                "text": orig,
+            }
+        )
+    body_lines.append(
+        {
+            "component": "div",
+            "props": {"class": "text-caption text-amber-darken-2 mt-1"},
+            "text": rating_line,
+        }
+    )
+    if item.get("air_date"):
+        body_lines.append(
+            {
+                "component": "div",
+                "props": {"class": "text-caption text-medium-emphasis"},
+                "text": f"日期：{item['air_date']}",
+            }
+        )
+    body_lines.append(
+        {
+            "component": "div",
+            "props": {"class": "mt-1"},
+            "content": chips,
+        }
+    )
+    if reason:
+        body_lines.append(
+            {
+                "component": "div",
+                "props": {"class": "text-caption text-medium-emphasis mt-1"},
+                "text": reason,
+            }
+        )
+
+    return {
+        "component": "VCol",
+        "props": {"cols": 6, "sm": 4, "md": 3, "lg": 2},
+        "content": [
+            {
+                "component": "VCard",
+                "props": card_props,
+                "content": [
+                    {
+                        "component": "VImg",
+                        "props": {
+                            "src": poster,
+                            "lazy-src": PLACEHOLDER_POSTER,
+                            "aspect-ratio": "2/3",
+                            "cover": True,
+                            "referrerpolicy": "no-referrer",
+                        },
+                    },
+                    {
+                        "component": "div",
+                        "props": {"class": "pa-2 flex-grow-1"},
+                        "content": body_lines,
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def _build_feed_card(
+    feed: FeedConfig,
+    latest_record: Dict[str, Any],
+    plugin_id: str,
+) -> Dict[str, Any]:
+    src_label = SOURCE_LABELS.get(feed.source, feed.source)
+    finished_at = latest_record.get("finished_at") or "尚未刷新"
+    fetched = latest_record.get("fetched_count", 0)
+    sub_cnt = latest_record.get("subscribed_count", 0)
+    ex_cnt = latest_record.get("exists_count", 0)
+    fail_cnt = latest_record.get("failed_count", 0)
+    err_msg = latest_record.get("error") or ""
+    masked = latest_record.get("masked_url") or (
+        mask_url(feed.url) if feed.url else f"Bangumi API ({feed.bgm_kind})"
+    )
+
+    header_actions: List[Dict[str, Any]] = [
+        {
+            "component": "VBtn",
+            "props": {
+                "size": "small",
+                "color": "primary",
+                "variant": "tonal",
+                "class": "mr-2",
+            },
+            "text": "立即刷新",
+            "events": {
+                "click": {
+                    "api": f"plugin/{plugin_id}/refresh_feed",
+                    "method": "post",
+                    "params": {"feed_id": feed.id},
+                }
+            },
+        }
+    ]
+
+    content_blocks: List[Dict[str, Any]] = [
+        {
+            "component": "div",
+            "props": {"class": "d-flex flex-wrap align-center justify-space-between mb-2"},
+            "content": [
+                {
+                    "component": "div",
+                    "content": [
+                        {
+                            "component": "span",
+                            "props": {"class": "text-subtitle-1 font-weight-bold mr-2"},
+                            "text": feed.name,
+                        },
+                        {
+                            "component": "VChip",
+                            "props": {"size": "x-small", "color": "primary", "class": "mr-1"},
+                            "text": src_label,
+                        },
+                        {
+                            "component": "VChip",
+                            "props": {"size": "x-small", "variant": "outlined", "class": "mr-1"},
+                            "text": feed.sort_desc or ("剧集榜" if feed.media_type == "tv" else "电影榜"),
+                        },
+                    ],
+                },
+                {"component": "div", "content": header_actions},
+            ],
+        },
+        {
+            "component": "div",
+            "props": {"class": "text-caption text-medium-emphasis mb-2"},
+            "text": f"来源：{masked} ｜ 最近刷新：{finished_at} ｜ 处理 {fetched} ｜ 新增 {sub_cnt} ｜ 跳过/已存在 {ex_cnt} ｜ 失败 {fail_cnt}",
+        },
+    ]
+
+    if err_msg:
+        content_blocks.append(
+            {
+                "component": "VAlert",
+                "props": {"type": "error", "variant": "tonal", "density": "compact", "class": "mb-2"},
+                "text": f"最近错误：{err_msg}",
+            }
+        )
+
+    items = latest_record.get("items") or []
+    if items:
+        content_blocks.append(
+            {
+                "component": "VRow",
+                "props": {"dense": True},
+                "content": [_build_item_card(it) for it in items[:12]],
+            }
+        )
+    else:
+        content_blocks.append(
+            {
+                "component": "div",
+                "props": {"class": "text-caption text-medium-emphasis py-2"},
+                "text": "暂无刷新记录，点击「立即刷新」获取最新榜单。",
+            }
+        )
+
+    return {
+        "component": "VCard",
+        "props": {"variant": "outlined", "class": "mb-3 pa-3"},
+        "content": content_blocks,
+    }
+
+
+def _build_section_panel(
+    title: str,
+    section_key: str,
+    feeds: List[FeedConfig],
+    feed_record_map: Dict[str, Dict[str, Any]],
+    plugin_id: str,
+    extra_blocks: List[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    enabled_feeds = [f for f in feeds if f.enabled]
+    total_sub = sum(feed_record_map.get(f.id, {}).get("subscribed_count", 0) for f in enabled_feeds)
+    total_skip = sum(feed_record_map.get(f.id, {}).get("exists_count", 0) for f in enabled_feeds)
+    total_fail = sum(feed_record_map.get(f.id, {}).get("failed_count", 0) for f in enabled_feeds)
+
+    body: List[Dict[str, Any]] = [
+        {
+            "component": "div",
+            "props": {"class": "d-flex flex-wrap align-center justify-space-between mb-3"},
+            "content": [
+                {
+                    "component": "div",
+                    "props": {"class": "text-body-2 text-medium-emphasis"},
+                    "text": f"已启用 {len(enabled_feeds)} 个榜单 ｜ 新增 {total_sub} ｜ 跳过/已存在 {total_skip} ｜ 失败 {total_fail}",
+                },
+                {
+                    "component": "VBtn",
+                    "props": {"size": "small", "color": "primary", "variant": "flat"},
+                    "text": f"刷新{title}",
+                    "events": {
+                        "click": {
+                            "api": f"plugin/{plugin_id}/refresh_section",
+                            "method": "post",
+                            "params": {"section": section_key},
+                        }
+                    },
+                },
+            ],
+        }
+    ]
+
+    if not enabled_feeds:
+        body.append(
+            {
+                "component": "VAlert",
+                "props": {"type": "info", "variant": "tonal", "density": "compact"},
+                "text": f"尚未启用任何{title}，请点击右上角插件设置开启。",
+            }
+        )
+    else:
+        for f in enabled_feeds:
+            body.append(_build_feed_card(f, feed_record_map.get(f.id, {}), plugin_id))
+
+    if extra_blocks:
+        body.extend(extra_blocks)
+
+    return {
+        "component": "VExpansionPanel",
+        "content": [
+            {
+                "component": "VExpansionPanelTitle",
+                "text": f"{title}（已启用 {len(enabled_feeds)} 个）",
+            },
+            {
+                "component": "VExpansionPanelText",
+                "content": body,
+            },
+        ],
+    }
+
+
+def build_page(
+    plugin_id: str,
+    feeds: List[FeedConfig],
+    latest_summary: Dict[str, Any],
+    history: List[Dict[str, Any]],
+    pending_confirm: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """构建需求文档第 6 节与第 16.4 节要求的三区可折叠首页仪表盘。"""
+    enabled_feeds = [f for f in feeds if f.enabled]
+    feed_record_map: Dict[str, Dict[str, Any]] = {}
+    for rec in (latest_summary or {}).get("feeds") or []:
+        if isinstance(rec, dict) and rec.get("feed_id"):
+            feed_record_map[rec["feed_id"]] = rec
+
+    last_time = (latest_summary or {}).get("finished_at") or "尚未刷新"
+    sub_cnt = (latest_summary or {}).get("subscribed_count", 0)
+    skip_cnt = (latest_summary or {}).get("exists_count", 0) + (latest_summary or {}).get(
+        "filtered_count", 0
+    )
+    fail_cnt = (latest_summary or {}).get("failed_count", 0)
+    pending_cnt = len(pending_confirm or [])
+
+    # 顶部操作栏
+    toolbar = {
+        "component": "VRow",
+        "props": {"class": "mb-3 align-center"},
+        "content": [
+            {
+                "component": "VCol",
+                "props": {"cols": 12, "class": "d-flex flex-wrap ga-2"},
+                "content": [
+                    {
+                        "component": "VBtn",
+                        "props": {"color": "primary", "variant": "flat", "size": "small", "class": "mr-2"},
+                        "text": "一键刷新全部来源",
+                        "events": {
+                            "click": {
+                                "api": f"plugin/{plugin_id}/refresh_all",
+                                "method": "post",
+                            }
+                        },
+                    },
+                    {
+                        "component": "VBtn",
+                        "props": {"color": "warning", "variant": "tonal", "size": "small", "class": "mr-2"},
+                        "text": "重试失败项",
+                        "events": {
+                            "click": {
+                                "api": f"plugin/{plugin_id}/retry_failed",
+                                "method": "post",
+                            }
+                        },
+                    },
+                    {
+                        "component": "VBtn",
+                        "props": {"color": "error", "variant": "text", "size": "small"},
+                        "text": "清空刷新记录",
+                        "events": {
+                            "click": {
+                                "api": f"plugin/{plugin_id}/clear_history",
+                                "method": "post",
+                            }
+                        },
+                    },
+                ],
+            }
+        ],
+    }
+
+    # 顶部统计
+    stats_row = {
+        "component": "VRow",
+        "props": {"dense": True, "class": "mb-4"},
+        "content": [
+            _stat_card("已启用榜单", len(enabled_feeds), "primary"),
+            _stat_card("最近刷新", last_time, "info"),
+            _stat_card("本次新增订阅", sub_cnt, "success"),
+            _stat_card("本次跳过", skip_cnt, "secondary"),
+            _stat_card("待确认项目", pending_cnt, "purple"),
+            _stat_card("本次失败", fail_cnt, "error"),
+        ],
+    }
+
+    # Bangumi 待确认列表区域
+    pending_blocks: List[Dict[str, Any]] = []
+    if pending_confirm:
+        p_rows: List[Dict[str, Any]] = []
+        for entry in pending_confirm[:20]:
+            it = entry.get("item") or {}
+            cand = entry.get("candidate") or {}
+            cand_desc = (
+                f"候选：{cand.get('title')} ({cand.get('year', '')}) [TMDB:{cand.get('tmdb_id', '-')}]"
+                if cand
+                else "需手动确认匹配"
+            )
+            p_rows.append(
+                {
+                    "component": "VListItem",
+                    "props": {
+                        "title": f"{it.get('title', '未知')} ({it.get('year', '')})",
+                        "subtitle": f"来源：{entry.get('feed_name', '')} ｜ {cand_desc}",
+                    },
+                    "content": [
+                        {
+                            "component": "VBtn",
+                            "props": {
+                                "size": "x-small",
+                                "color": "success",
+                                "variant": "tonal",
+                                "class": "mr-2",
+                            },
+                            "text": "确认订阅",
+                            "events": {
+                                "click": {
+                                    "api": f"plugin/{plugin_id}/confirm_pending",
+                                    "method": "post",
+                                    "params": {"primary_key": entry.get("primary_key", "")},
+                                }
+                            },
+                        },
+                        {
+                            "component": "VBtn",
+                            "props": {"size": "x-small", "color": "grey", "variant": "text"},
+                            "text": "忽略",
+                            "events": {
+                                "click": {
+                                    "api": f"plugin/{plugin_id}/dismiss_pending",
+                                    "method": "post",
+                                    "params": {"primary_key": entry.get("primary_key", "")},
+                                }
+                            },
+                        },
+                    ],
+                }
+            )
+        pending_blocks.append(
+            {
+                "component": "VCard",
+                "props": {"variant": "outlined", "color": "purple", "class": "mt-3 pa-3"},
+                "content": [
+                    {
+                        "component": "div",
+                        "props": {"class": "text-subtitle-2 font-weight-bold mb-2"},
+                        "text": f"BangumiTV 待确认列表（{len(pending_confirm)} 项，不会自动误建订阅）",
+                    },
+                    {"component": "VList", "props": {"density": "compact"}, "content": p_rows},
+                ],
+            }
+        )
+
+    movie_feeds = [f for f in feeds if f.section == SECTION_MOVIE]
+    tv_feeds = [f for f in feeds if f.section == SECTION_TV]
+    bgm_feeds = [f for f in feeds if f.section == SECTION_BANGUMI]
+
+    panels = {
+        "component": "VExpansionPanels",
+        "props": {"multiple": True, "modelValue": [0, 1, 2]},
+        "content": [
+            _build_section_panel("电影榜单", SECTION_MOVIE, movie_feeds, feed_record_map, plugin_id),
+            _build_section_panel("剧集、动漫和综艺榜单", SECTION_TV, tv_feeds, feed_record_map, plugin_id),
+            _build_section_panel(
+                "BangumiTV",
+                SECTION_BANGUMI,
+                bgm_feeds,
+                feed_record_map,
+                plugin_id,
+                extra_blocks=pending_blocks,
+            ),
+        ],
+    }
+
+    # 最近刷新历史摘要表（最多 30 次）
+    history_rows = []
+    for h in (history or [])[:15]:
+        history_rows.append(
+            {
+                "component": "tr",
+                "content": [
+                    {"component": "td", "text": h.get("started_at", "")},
+                    {"component": "td", "text": str(h.get("feed_count", 0))},
+                    {"component": "td", "text": str(h.get("subscribed_count", 0))},
+                    {"component": "td", "text": str(h.get("exists_count", 0))},
+                    {"component": "td", "text": str(h.get("failed_count", 0))},
+                ],
+            }
+        )
+
+    history_card = {
+        "component": "VCard",
+        "props": {"variant": "outlined", "class": "mt-4 pa-3"},
+        "content": [
+            {
+                "component": "div",
+                "props": {"class": "text-subtitle-2 font-weight-bold mb-2"},
+                "text": f"最近刷新记录（共保存 {len(history or [])} / 30 次）",
+            },
+            {
+                "component": "VTable",
+                "props": {"density": "compact"},
+                "content": [
+                    {
+                        "component": "thead",
+                        "content": [
+                            {
+                                "component": "tr",
+                                "content": [
+                                    {"component": "th", "text": "刷新时间"},
+                                    {"component": "th", "text": "榜单数"},
+                                    {"component": "th", "text": "新增订阅"},
+                                    {"component": "th", "text": "已存在/跳过"},
+                                    {"component": "th", "text": "失败"},
+                                ],
+                            }
+                        ],
+                    },
+                    {"component": "tbody", "content": history_rows},
+                ],
+            },
+        ],
+    }
+
+    return [toolbar, stats_row, panels, history_card]
+
+
+def build_form() -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """构建需求文档第 4 节、第 15 节与第 16.2 节的配置表单。"""
+    movie_options = [
+        {"title": f"{f['name']}（{f['sort_desc']}）", "value": f["id"]}
+        for f in PRESET_MOVIE_FEEDS
+    ]
+    tv_options = [
+        {"title": f"{f['name']}（{f['sort_desc']}）", "value": f["id"]}
+        for f in PRESET_TV_FEEDS
+    ]
+    bgm_options = [
+        {"title": f"{f['name']}（{f['sort_desc']}）", "value": f["id"]}
+        for f in PRESET_BANGUMI_FEEDS
+    ]
+
+    default_data = {
+        "enabled": False,
+        "schedule_enabled": True,
+        "cron": DEFAULT_CRON,
+        "notify": True,
+        "only_movie": False,
+        "auto_subscribe": False,
+        "default_limit": 10,
+        "min_rating": "",
+        "min_votes": "",
+        "request_timeout": 15,
+        "tv_season_mode": "auto",
+        "worker_base_url": DEFAULT_WORKER_BASE_URL,
+        "enabled_movie_feeds": [f["id"] for f in PRESET_MOVIE_FEEDS if f.get("default_enabled")],
+        "enabled_tv_feeds": [f["id"] for f in PRESET_TV_FEEDS if f.get("default_enabled")],
+        "custom_feeds_text": "",
+        "bgm_enabled": True,
+        "bgm_api_base": DEFAULT_BANGUMI_API_BASE,
+        "bgm_access_token": "",
+        "bgm_limit": 10,
+        "bgm_min_rating": "",
+        "bgm_min_votes": "",
+        "bgm_only_anime": True,
+        "bgm_only_current_season": False,
+        "enabled_bgm_feeds": [f["id"] for f in PRESET_BANGUMI_FEEDS if f.get("default_enabled")],
+    }
+
+    form = [
+        {
+            "component": "VForm",
+            "content": [
+                # 基础设置
+                {
+                    "component": "VRow",
+                    "content": [
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 3},
+                            "content": [
+                                {"component": "VSwitch", "props": {"model": "enabled", "label": "启用插件"}}
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 3},
+                            "content": [
+                                {"component": "VSwitch", "props": {"model": "schedule_enabled", "label": "定时刷新开关"}}
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 3},
+                            "content": [
+                                {"component": "VSwitch", "props": {"model": "notify", "label": "发送汇总通知"}}
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 3},
+                            "content": [
+                                {"component": "VSwitch", "props": {"model": "only_movie", "label": "仅处理电影"}}
+                            ],
+                        },
+                    ],
+                },
+                {
+                    "component": "VRow",
+                    "content": [
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 4},
+                            "content": [
+                                {
+                                    "component": "VCronField",
+                                    "props": {"model": "cron", "label": "定时刷新 Cron", "placeholder": "0 8 * * *"},
+                                }
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 2},
+                            "content": [
+                                {
+                                    "component": "VTextField",
+                                    "props": {"model": "default_limit", "label": "每榜最多处理数", "type": "number"},
+                                }
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 3},
+                            "content": [
+                                {
+                                    "component": "VTextField",
+                                    "props": {"model": "min_rating", "label": "最低评分（留空关闭）", "placeholder": "例如 7.0"},
+                                }
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 3},
+                            "content": [
+                                {
+                                    "component": "VTextField",
+                                    "props": {"model": "min_votes", "label": "最低评分人数（留空关闭）", "placeholder": "例如 100"},
+                                }
+                            ],
+                        },
+                    ],
+                },
+                # Worker 基础地址与预置电影/剧集榜单
+                {
+                    "component": "VRow",
+                    "content": [
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 8},
+                            "content": [
+                                {
+                                    "component": "VTextField",
+                                    "props": {
+                                        "model": "worker_base_url",
+                                        "label": "RSS Worker 基础地址（填写自建域名）",
+                                        "placeholder": "https://your-tmdb-rss.workers.dev",
+                                    },
+                                }
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 4},
+                            "content": [
+                                {
+                                    "component": "VSelect",
+                                    "props": {
+                                        "model": "tv_season_mode",
+                                        "label": "剧集订阅季策略",
+                                        "items": [
+                                            {"title": "自动识别季号（推荐）", "value": "auto"},
+                                            {"title": "仅第 1 季", "value": "first"},
+                                            {"title": "最新季追更", "value": "latest"},
+                                        ],
+                                    },
+                                }
+                            ],
+                        },
+                    ],
+                },
+                {
+                    "component": "VRow",
+                    "content": [
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12},
+                            "content": [
+                                {
+                                    "component": "VSelect",
+                                    "props": {
+                                        "model": "enabled_movie_feeds",
+                                        "label": "启用的电影榜单（TMDB / 豆瓣 / 混合）",
+                                        "items": movie_options,
+                                        "multiple": True,
+                                        "chips": True,
+                                        "closable-chips": True,
+                                    },
+                                }
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12},
+                            "content": [
+                                {
+                                    "component": "VSelect",
+                                    "props": {
+                                        "model": "enabled_tv_feeds",
+                                        "label": "启用的剧集 / 动漫 / 综艺榜单",
+                                        "items": tv_options,
+                                        "multiple": True,
+                                        "chips": True,
+                                        "closable-chips": True,
+                                    },
+                                }
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12},
+                            "content": [
+                                {
+                                    "component": "VTextarea",
+                                    "props": {
+                                        "model": "custom_feeds_text",
+                                        "label": "自定义 RSS 榜单（每行一条：名称|movie或tv|tmdb或douban|完整URL|数量|是否订阅1或0）",
+                                        "rows": 3,
+                                        "placeholder": "我的精选电影|movie|tmdb|https://example.com/movie.xml|10|1",
+                                    },
+                                }
+                            ],
+                        },
+                    ],
+                },
+                # BangumiTV 独立配置
+                {
+                    "component": "VRow",
+                    "content": [
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 4},
+                            "content": [
+                                {"component": "VSwitch", "props": {"model": "bgm_enabled", "label": "启用 BangumiTV 榜单"}}
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 4},
+                            "content": [
+                                {"component": "VSwitch", "props": {"model": "bgm_only_anime", "label": "Bangumi 仅处理动画"}}
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 4},
+                            "content": [
+                                {"component": "VSwitch", "props": {"model": "bgm_only_current_season", "label": "Bangumi 仅当前季度"}}
+                            ],
+                        },
+                    ],
+                },
+                {
+                    "component": "VRow",
+                    "content": [
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 6},
+                            "content": [
+                                {
+                                    "component": "VTextField",
+                                    "props": {"model": "bgm_api_base", "label": "Bangumi API 地址", "placeholder": DEFAULT_BANGUMI_API_BASE},
+                                }
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 6},
+                            "content": [
+                                {
+                                    "component": "VTextField",
+                                    "props": {
+                                        "model": "bgm_access_token",
+                                        "label": "Bangumi Access Token（可选，日志自动脱敏）",
+                                        "type": "password",
+                                    },
+                                }
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 4},
+                            "content": [
+                                {"component": "VTextField", "props": {"model": "bgm_limit", "label": "Bangumi 每榜数量", "type": "number"}}
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 4},
+                            "content": [
+                                {"component": "VTextField", "props": {"model": "bgm_min_rating", "label": "Bangumi 最低评分（可选）"}}
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 4},
+                            "content": [
+                                {"component": "VTextField", "props": {"model": "bgm_min_votes", "label": "Bangumi 最低评分人数（可选）"}}
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12},
+                            "content": [
+                                {
+                                    "component": "VSelect",
+                                    "props": {
+                                        "model": "enabled_bgm_feeds",
+                                        "label": "启用的 BangumiTV 分类",
+                                        "items": bgm_options,
+                                        "multiple": True,
+                                        "chips": True,
+                                        "closable-chips": True,
+                                    },
+                                }
+                            ],
+                        },
+                    ],
+                },
+            ],
+        }
+    ]
+    return form, default_data

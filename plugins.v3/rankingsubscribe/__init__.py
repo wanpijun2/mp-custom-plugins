@@ -1,0 +1,467 @@
+"""
+榜单订阅助手 - MoviePilot V3 官方插件入口
+支持 TMDB RSS、豆瓣 RSS（含混合榜）及 BangumiTV 官方 API 的电影/剧集/动漫/综艺自动订阅。
+"""
+
+import threading
+from typing import Any, Dict, List, Optional, Tuple
+
+from apscheduler.triggers.cron import CronTrigger
+
+from app.chain.media import MediaChain
+from app.chain.subscribe import SubscribeChain
+from app.schemas.types import MediaSource, MediaType, MessageType
+from app.sdk.config import settings
+from app.sdk.logging import logger
+from app.sdk.media import MetaInfo
+from app.sdk.network import RequestUtils
+from app.sdk.plugin import _PluginBase
+
+from .models import RankingItem, sanitize_log_text
+from .presets import DEFAULT_CRON, SECTION_BANGUMI, SECTION_MOVIE, SECTION_TV
+from .service import (
+    RankingSyncService,
+    append_history,
+    build_effective_feeds,
+    format_summary_notification,
+)
+from .ui import build_form, build_page
+
+
+class _MoviePilotV3Bridge:
+    """MoviePilot V3 标准媒体识别与订阅桥接器（不直接操作核心数据库表）。"""
+
+    def __init__(self, username: str = "admin"):
+        self._media_chain = MediaChain()
+        self._subscribe_chain = SubscribeChain()
+        self._username = username
+
+    def recognize(self, item: RankingItem) -> Optional[Dict[str, Any]]:
+        mtype = MediaType.TV if item.media_type == "tv" else MediaType.MOVIE
+        meta = MetaInfo(title=item.title)
+        meta.type = mtype
+        if item.year:
+            meta.year = str(item.year)
+        if mtype == MediaType.TV and item.season:
+            meta.begin_season = int(item.season)
+
+        mediainfo = None
+        confident = True
+
+        # 按需求文档优先级识别：TMDB -> Douban -> Bangumi -> 标题+年份
+        # 优先使用 MoviePilot V3 公开门面 recognize_by_meta，兼容官方 V3 与 Lite
+        try:
+            if item.tmdb_id:
+                mediainfo = self._media_chain.recognize_by_meta(
+                    metainfo=meta,
+                    mtype=mtype,
+                    media_source=MediaSource.TMDB,
+                    media_id=str(item.tmdb_id),
+                )
+            elif item.douban_id:
+                mediainfo = self._media_chain.recognize_by_meta(
+                    metainfo=meta,
+                    mtype=mtype,
+                    media_source=MediaSource.Douban,
+                    media_id=str(item.douban_id),
+                )
+            elif item.bangumi_id:
+                mediainfo = self._media_chain.recognize_by_meta(
+                    metainfo=meta,
+                    mtype=mtype,
+                    media_source=MediaSource.Bangumi,
+                    media_id=str(item.bangumi_id),
+                )
+            if not mediainfo:
+                mediainfo = self._media_chain.recognize_by_meta(metainfo=meta, mtype=mtype)
+                # Bangumi 仅靠标题匹配且未反查出明确 ID 时降低置信度，进入待确认池
+                if item.source == "bangumi" and mediainfo and not (
+                    getattr(mediainfo, "tmdb_id", None) or getattr(mediainfo, "bangumi_id", None)
+                ):
+                    confident = False
+        except Exception as exc:
+            logger.warning(f"[榜单订阅助手] 媒体识别异常（{item.title}）：{sanitize_log_text(str(exc))}")
+            return None
+
+        if not mediainfo:
+            return None
+
+        rec_type = "tv" if getattr(mediainfo, "type", None) == MediaType.TV else "movie"
+        tmdb_id = getattr(mediainfo, "tmdb_id", None)
+        douban_id = getattr(mediainfo, "douban_id", None)
+        bangumi_id = getattr(mediainfo, "bangumi_id", None)
+
+        mp_detail = ""
+        if tmdb_id:
+            mp_detail = f"/media?mediaid=tmdb:{tmdb_id}&type={'电视剧' if rec_type == 'tv' else '电影'}"
+        elif douban_id:
+            mp_detail = f"/media?mediaid=douban:{douban_id}&type={'电视剧' if rec_type == 'tv' else '电影'}"
+        elif bangumi_id:
+            mp_detail = f"/media?mediaid=bangumi:{bangumi_id}&type={'电视剧' if rec_type == 'tv' else '电影'}"
+
+        season = item.season
+        if rec_type == "tv" and not season:
+            seasons = getattr(mediainfo, "seasons", None)
+            if isinstance(seasons, dict) and seasons:
+                valid_s = [int(k) for k in seasons.keys() if str(k).isdigit() and int(k) > 0]
+                season = max(valid_s) if valid_s else 1
+            else:
+                season = 1
+
+        status_raw = str(getattr(mediainfo, "status", "") or "")
+        airing_status = ""
+        if status_raw in ("Returning Series", "In Production", "Planned"):
+            airing_status = "airing"
+        elif status_raw in ("Ended", "Canceled"):
+            airing_status = "ended"
+
+        return {
+            "tmdb_id": str(tmdb_id) if tmdb_id else None,
+            "imdb_id": getattr(mediainfo, "imdb_id", None),
+            "douban_id": str(douban_id) if douban_id else None,
+            "bangumi_id": str(bangumi_id) if bangumi_id else None,
+            "title": getattr(mediainfo, "title", None) or item.title,
+            "original_title": getattr(mediainfo, "original_title", None) or "",
+            "year": str(getattr(mediainfo, "year", "") or item.year),
+            "media_type": rec_type,
+            "poster": getattr(mediainfo, "poster_path", None) or "",
+            "overview": getattr(mediainfo, "overview", None) or "",
+            "vote_average": getattr(mediainfo, "vote_average", None),
+            "vote_count": getattr(mediainfo, "vote_count", None),
+            "season": season,
+            "airing_status": airing_status,
+            "mp_detail_path": mp_detail,
+            "confident": confident,
+            "_raw_mediainfo": mediainfo,
+        }
+
+    def subscribe_exists(self, recognized: Dict[str, Any], item: RankingItem) -> bool:
+        mediainfo = recognized.get("_raw_mediainfo")
+        if not mediainfo:
+            return False
+        meta = MetaInfo(title=recognized.get("title") or item.title)
+        if recognized.get("media_type") == "tv":
+            meta.type = MediaType.TV
+            if recognized.get("season"):
+                meta.begin_season = int(recognized["season"])
+        else:
+            meta.type = MediaType.MOVIE
+        try:
+            return bool(SubscribeChain.exists(mediainfo=mediainfo, meta=meta))
+        except Exception as exc:
+            logger.warning(f"[榜单订阅助手] 检查订阅是否存在异常：{sanitize_log_text(str(exc))}")
+            return False
+
+    def add_subscribe(self, recognized: Dict[str, Any], item: RankingItem) -> Tuple[bool, str]:
+        mtype = MediaType.TV if recognized.get("media_type") == "tv" else MediaType.MOVIE
+        season = int(recognized["season"]) if (mtype == MediaType.TV and recognized.get("season")) else None
+
+        media_source = None
+        media_id = None
+        if recognized.get("tmdb_id"):
+            media_source = MediaSource.TMDB
+            media_id = str(recognized["tmdb_id"])
+        elif recognized.get("douban_id"):
+            media_source = MediaSource.Douban
+            media_id = str(recognized["douban_id"])
+        elif recognized.get("bangumi_id"):
+            media_source = MediaSource.Bangumi
+            media_id = str(recognized["bangumi_id"])
+
+        try:
+            sid, message = self._subscribe_chain.add(
+                title=recognized.get("title") or item.title,
+                year=str(recognized.get("year") or item.year),
+                mtype=mtype,
+                season=season,
+                username=self._username,
+                message=False,
+                exist_ok=True,
+                media_source=media_source,
+                media_id=media_id,
+            )
+            if sid:
+                return True, message or "新增订阅成功"
+            return False, message or "订阅接口返回空 ID"
+        except Exception as exc:
+            return False, f"创建订阅异常：{sanitize_log_text(str(exc))}"
+
+
+class RankingSubscribe(_PluginBase):
+    """榜单订阅助手（MoviePilot V3）"""
+
+    plugin_name = "榜单订阅助手"
+    plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
+    plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/tmdb.png"
+    plugin_version = "3.0.0"
+    plugin_author = "wanpijun2"
+    author_url = "https://github.com/wanpijun2/MoviePilot-Plugins"
+    plugin_config_prefix = "rankingsubscribe_"
+    plugin_order = 20
+    # 管理员权限保护（MoviePilot 约定：1 为管理员级，确保普通用户无法篡改配置或触发刷新）
+    auth_level = 1
+
+    _DATA_KEY_LATEST = "latest_summary"
+    _DATA_KEY_HISTORY = "run_history"
+    _DATA_KEY_PENDING = "pending_confirm"
+
+    def __init__(self):
+        super().__init__()
+        self._config: Dict[str, Any] = {}
+        self._enabled: bool = False
+        self._schedule_enabled: bool = True
+        self._cron: str = DEFAULT_CRON
+        self._notify: bool = True
+        self._lock = threading.Lock()
+
+    def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
+        try:
+            _, defaults = build_form()
+            merged = dict(defaults)
+            if isinstance(config, dict):
+                merged.update(config)
+            self._config = merged
+            self._enabled = bool(merged.get("enabled", False))
+            self._schedule_enabled = bool(merged.get("schedule_enabled", True))
+            self._cron = str(merged.get("cron") or DEFAULT_CRON).strip()
+            self._notify = bool(merged.get("notify", True))
+        except Exception as exc:
+            logger.error(f"[榜单订阅助手] 初始化配置失败（已安全降级禁用）：{sanitize_log_text(str(exc))}")
+            self._enabled = False
+
+    def get_state(self) -> bool:
+        return self._enabled
+
+    @staticmethod
+    def get_command() -> List[Dict[str, Any]]:
+        return []
+
+    def get_api(self) -> List[Dict[str, Any]]:
+        return [
+            {
+                "path": "/refresh_all",
+                "endpoint": self.api_refresh_all,
+                "methods": ["POST"],
+                "summary": "一键刷新全部已启用榜单",
+                "description": "管理员触发刷新全部电影、剧集与 BangumiTV 榜单",
+            },
+            {
+                "path": "/refresh_section",
+                "endpoint": self.api_refresh_section,
+                "methods": ["POST"],
+                "summary": "刷新指定分区榜单",
+                "description": "按 section（movie/tv/bangumi）刷新对应区域",
+            },
+            {
+                "path": "/refresh_feed",
+                "endpoint": self.api_refresh_feed,
+                "methods": ["POST"],
+                "summary": "刷新单个榜单",
+                "description": "按 feed_id 立即刷新单个榜单",
+            },
+            {
+                "path": "/retry_failed",
+                "endpoint": self.api_retry_failed,
+                "methods": ["POST"],
+                "summary": "重试最近一次失败项",
+                "description": "对最近刷新中失败的榜单或条目重新执行识别与订阅",
+            },
+            {
+                "path": "/confirm_pending",
+                "endpoint": self.api_confirm_pending,
+                "methods": ["POST"],
+                "summary": "手动确认 Bangumi 待确认项并订阅",
+                "description": "根据 primary_key 确认并创建订阅",
+            },
+            {
+                "path": "/dismiss_pending",
+                "endpoint": self.api_dismiss_pending,
+                "methods": ["POST"],
+                "summary": "忽略待确认项",
+                "description": "从待确认列表中移除指定条目",
+            },
+            {
+                "path": "/clear_history",
+                "endpoint": self.api_clear_history,
+                "methods": ["POST"],
+                "summary": "清空刷新记录",
+                "description": "清空插件保存的历史刷新记录",
+            },
+        ]
+
+    def get_service(self) -> List[Dict[str, Any]]:
+        if self._enabled and self._schedule_enabled and self._cron:
+            try:
+                if self._cron.count(" ") == 4:
+                    return [
+                        {
+                            "id": "RankingSubscribe",
+                            "name": "榜单订阅助手定时刷新",
+                            "trigger": CronTrigger.from_crontab(self._cron),
+                            "func": self.run_scheduled_sync,
+                            "kwargs": {},
+                        }
+                    ]
+            except Exception as exc:
+                logger.warning(f"[榜单订阅助手] Cron 表达式无效（{self._cron}）：{exc}")
+        return []
+
+    def get_form(self) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        return build_form()
+
+    def get_page(self) -> List[Dict[str, Any]]:
+        feeds = build_effective_feeds(self._config)
+        latest = self.get_data(self._DATA_KEY_LATEST) or {}
+        history = self.get_data(self._DATA_KEY_HISTORY) or []
+        pending = self.get_data(self._DATA_KEY_PENDING) or []
+        return build_page(
+            plugin_id=self.__class__.__name__,
+            feeds=feeds,
+            latest_summary=latest,
+            history=history,
+            pending_confirm=pending,
+        )
+
+    def stop_service(self) -> None:
+        pass
+
+    # ---------- 内部执行逻辑 ----------
+
+    def _build_service(self) -> RankingSyncService:
+        proxies = getattr(settings, "PROXY", None)
+        req_get = RequestUtils(proxies=proxies, timeout=int(self._config.get("request_timeout") or 15))
+
+        def http_get(url: str, timeout: int = 15):
+            return req_get.get_res(url=url)
+
+        def http_request(method: str, url: str, headers=None, params=None, json=None, timeout: int = 15):
+            client = RequestUtils(headers=headers, proxies=proxies, timeout=timeout)
+            if method.upper() == "POST":
+                return client.post_res(url=url, params=params, json=json)
+            return client.get_res(url=url, params=params)
+
+        bridge = _MoviePilotV3Bridge(username=getattr(settings, "SUPERUSER", "admin") or "admin")
+        return RankingSyncService(
+            config=self._config,
+            bridge=bridge,
+            http_get=http_get,
+            http_request=http_request,
+            logger=logger,
+        )
+
+    def _execute_feeds(self, target_feeds, send_notify: bool = True) -> Dict[str, Any]:
+        if not self._lock.acquire(blocking=False):
+            return {"success": False, "message": "已有刷新任务正在执行，请稍后再试"}
+        try:
+            service = self._build_service()
+            existing_pending = self.get_data(self._DATA_KEY_PENDING) or []
+            summary = service.run_feeds(target_feeds, existing_pending=existing_pending)
+
+            # 合并到 latest_summary（单榜/单区刷新时保留其他榜单最新状态）
+            prev_latest = self.get_data(self._DATA_KEY_LATEST) or {}
+            prev_map = {
+                f["feed_id"]: f
+                for f in (prev_latest.get("feeds") or [])
+                if isinstance(f, dict) and f.get("feed_id")
+            }
+            for f in summary.get("feeds") or []:
+                prev_map[f["feed_id"]] = f
+
+            merged_latest = dict(summary)
+            merged_latest["feeds"] = list(prev_map.values())
+            self.save_data(self._DATA_KEY_LATEST, merged_latest)
+            self.save_data(self._DATA_KEY_PENDING, summary.get("pending_confirm") or [])
+
+            history = self.get_data(self._DATA_KEY_HISTORY) or []
+            self.save_data(self._DATA_KEY_HISTORY, append_history(history, summary))
+
+            if send_notify and self._notify:
+                n_title, n_text = format_summary_notification(summary)
+                self.post_message(
+                    mtype=MessageType.Subscribe,
+                    title=n_title,
+                    text=n_text,
+                )
+            return {"success": True, "summary": summary}
+        except Exception as exc:
+            err = sanitize_log_text(str(exc))
+            logger.error(f"[榜单订阅助手] 刷新任务异常：{err}")
+            return {"success": False, "message": f"刷新失败：{err}"}
+        finally:
+            self._lock.release()
+
+    def run_scheduled_sync(self) -> Dict[str, Any]:
+        if not self._enabled:
+            return {"success": False, "message": "插件未启用"}
+        feeds = [f for f in build_effective_feeds(self._config) if f.enabled]
+        if not feeds:
+            return {"success": True, "message": "未启用任何榜单"}
+        return self._execute_feeds(feeds, send_notify=True)
+
+    # ---------- 管理员 API 端点 ----------
+
+    def api_refresh_all(self) -> Dict[str, Any]:
+        feeds = [f for f in build_effective_feeds(self._config) if f.enabled]
+        if not feeds:
+            return {"success": False, "message": "当前没有已启用的榜单"}
+        return self._execute_feeds(feeds, send_notify=True)
+
+    def api_refresh_section(self, section: str = "") -> Dict[str, Any]:
+        if section not in (SECTION_MOVIE, SECTION_TV, SECTION_BANGUMI):
+            return {"success": False, "message": f"不支持的分区：{section}"}
+        feeds = [
+            f
+            for f in build_effective_feeds(self._config)
+            if f.enabled and f.section == section
+        ]
+        if not feeds:
+            return {"success": False, "message": f"分区「{section}」下没有已启用的榜单"}
+        return self._execute_feeds(feeds, send_notify=True)
+
+    def api_refresh_feed(self, feed_id: str = "") -> Dict[str, Any]:
+        feeds = [f for f in build_effective_feeds(self._config) if f.id == feed_id]
+        if not feeds:
+            return {"success": False, "message": f"未找到榜单：{feed_id}"}
+        return self._execute_feeds(feeds, send_notify=False)
+
+    def api_retry_failed(self) -> Dict[str, Any]:
+        latest = self.get_data(self._DATA_KEY_LATEST) or {}
+        failed_ids = {
+            f["feed_id"]
+            for f in (latest.get("feeds") or [])
+            if f.get("failed_count", 0) > 0 or f.get("error")
+        }
+        if not failed_ids:
+            return {"success": True, "message": "当前没有需要重试的失败榜单"}
+        feeds = [f for f in build_effective_feeds(self._config) if f.id in failed_ids]
+        return self._execute_feeds(feeds, send_notify=False)
+
+    def api_confirm_pending(self, primary_key: str = "") -> Dict[str, Any]:
+        pending = self.get_data(self._DATA_KEY_PENDING) or []
+        target = next((p for p in pending if p.get("primary_key") == primary_key), None)
+        if not target:
+            return {"success": False, "message": "未找到对应的待确认项"}
+
+        it_data = target.get("item") or {}
+        item = RankingItem(**{k: v for k, v in it_data.items() if k in RankingItem.__dataclass_fields__})
+        bridge = _MoviePilotV3Bridge(username=getattr(settings, "SUPERUSER", "admin") or "admin")
+        recognized = target.get("candidate") or bridge.recognize(item)
+        if not recognized:
+            return {"success": False, "message": "MoviePilot 仍无法识别该条目，请在搜索页手动订阅"}
+
+        ok, msg = bridge.add_subscribe(recognized, item)
+        if ok:
+            remaining = [p for p in pending if p.get("primary_key") != primary_key]
+            self.save_data(self._DATA_KEY_PENDING, remaining)
+            return {"success": True, "message": msg or "已手动确认并创建订阅"}
+        return {"success": False, "message": msg or "订阅创建失败"}
+
+    def api_dismiss_pending(self, primary_key: str = "") -> Dict[str, Any]:
+        pending = self.get_data(self._DATA_KEY_PENDING) or []
+        remaining = [p for p in pending if p.get("primary_key") != primary_key]
+        self.save_data(self._DATA_KEY_PENDING, remaining)
+        return {"success": True, "message": "已忽略该待确认项"}
+
+    def api_clear_history(self) -> Dict[str, Any]:
+        self.save_data(self._DATA_KEY_HISTORY, [])
+        return {"success": True, "message": "刷新历史已清空"}

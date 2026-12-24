@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0">
+  <channel>
+    <title>TMDB全球热门电影</title>
+    <link>https://www.themoviedb.org/movie</link>
+    <description>TMDB 电影榜单测试样例</description>
+    <item>
+      <title>沙丘2 (2024)</title>
+      <link>https://www.themoviedb.org/movie/693134</link>
+      <year>2024</year>
+      <type>movie</type>
+      <pubDate>Fri, 01 Mar 2024 00:00:00 GMT</pubDate>
+      <description><![CDATA[
+        <img src="https://image.tmdb.org/t/p/w500/8b8R8l88Qje9dn9OE8PY05Nxl1X.jpg"><br>
+        <strong>TMDB 评分：</strong> ⭐ 8.2 | <strong>评分人数：</strong> 5600 | <strong>发布：</strong> 2024-03-01<br>
+        <strong>剧情：</strong> 保罗·厄崔迪与弗雷曼人联手踏上复仇之路。
+      ]]></description>
+      <guid isPermaLink="false">tmdb-movie-693134</guid>
+    </item>
+    <item>
+      <title>低分测试片 (2025)</title>
+      <link>https://www.themoviedb.org/movie/999001</link>
+      <year>2025</year>
+      <type>movie</type>
+      <description><![CDATA[
+        <strong>TMDB 评分：</strong> 4.2 | <strong>评分人数：</strong> 15 | <strong>发布：</strong> 2025-05-01<br>
+        <strong>剧情：</strong> 用于验证最低评分和评分人数过滤。
+      ]]></description>
+      <guid isPermaLink="false">tmdb-movie-999001</guid>
+    </item>
+  </channel>
+</rss>

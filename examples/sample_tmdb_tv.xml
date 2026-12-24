@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0">
+  <channel>
+    <title>TMDB热门剧集与新番</title>
+    <link>https://www.themoviedb.org/tv</link>
+    <description>TMDB 剧集/动漫测试样例</description>
+    <item>
+      <title>庆余年 第2季 (2024)</title>
+      <link>https://www.themoviedb.org/tv/96102</link>
+      <year>2024</year>
+      <type>tv</type>
+      <description><![CDATA[
+        <img src="https://image.tmdb.org/t/p/w500/example_qyn.jpg"><br>
+        <strong>评分：</strong> 8.1 | <strong>评分人数：</strong> 320 | <strong>首播：</strong> 2024-05-16 | 连载中<br>
+        <strong>剧情：</strong> 范闲归京后的权谋与成长。
+      ]]></description>
+      <guid isPermaLink="false">tmdb-tv-96102</guid>
+    </item>
+    <item>
+      <title>葬送的芙莉莲 S01 (2023)</title>
+      <link>https://www.themoviedb.org/tv/209867</link>
+      <year>2023</year>
+      <type>tv</type>
+      <description><![CDATA[
+        <img src="https://image.tmdb.org/t/p/w500/example_frieren.jpg"><br>
+        <strong>评分：</strong> 8.8 | <strong>评分人数：</strong> 950 | <strong>首播：</strong> 2023-09-29 | 已完结<br>
+        <strong>剧情：</strong> 打倒魔王之后的精灵魔法使之旅。
+      ]]></description>
+      <guid isPermaLink="false">tmdb-tv-209867</guid>
+    </item>
+  </channel>
+</rss>

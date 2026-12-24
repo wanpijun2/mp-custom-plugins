@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0">
+  <channel>
+    <title>豆瓣热门电影</title>
+    <link>https://movie.douban.com/</link>
+    <description>豆瓣电影榜单测试样例</description>
+    <item>
+      <title>沙丘2 (2024)</title>
+      <link>https://movie.douban.com/subject/35295960/</link>
+      <year>2024</year>
+      <type>movie</type>
+      <description><![CDATA[
+        <img src="https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2905327559.jpg"><br>
+        <strong>豆瓣评分：</strong> 8.3 | <strong>评价人数：</strong> 420000 | <strong>发布：</strong> 2024-03-08<br>
+        <strong>剧情：</strong> 用于验证 TMDB 榜与豆瓣榜同一部电影跨榜去重。
+      ]]></description>
+      <guid isPermaLink="false">douban-35295960</guid>
+    </item>
+    <item>
+      <title>哪吒之魔童闹海 (2025)</title>
+      <link>https://movie.douban.com/subject/34780991/</link>
+      <year>2025</year>
+      <type>movie</type>
+      <description><![CDATA[
+        <img src="https://img3.doubanio.com/view/photo/s_ratio_poster/public/p2916323291.jpg"><br>
+        <strong>豆瓣评分：</strong> 8.5 | <strong>评价人数：</strong> 880000 | <strong>发布：</strong> 2025-01-29<br>
+        <strong>剧情：</strong> 天劫之后，哪吒与敖丙重塑肉身。
+      ]]></description>
+      <guid isPermaLink="false">douban-34780991</guid>
+    </item>
+  </channel>
+</rss>
