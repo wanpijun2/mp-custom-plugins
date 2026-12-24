@@ -3,7 +3,7 @@
     "name": "榜单订阅助手",
     "description": "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影、剧集、动漫与综艺跨榜去重与自动订阅。",
     "labels": "订阅,榜单,TMDB,豆瓣,Bangumi",
-    "version": "3.2.8",
+    "version": "3.2.9",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png",
     "author": "wanpijun2",
     "level": 1,

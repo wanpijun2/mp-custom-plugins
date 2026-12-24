@@ -102,7 +102,7 @@
 
       <!-- Tab 2: 电影榜单 -->
       <div v-else-if="tab === 'movie'" class="rsc-feed-groups">
-        <section v-for="group in groupedPresets(presets.movie)" :key="group.key" class="rsc-feed-group">
+        <section v-for="group in groupedPresets(presets.movie)" :key="group.key" class="rsc-feed-group" :class="`rsc-feed-group--${group.key}`">
           <div class="rsc-group-title"><strong>{{ group.label }}</strong><span>{{ group.items.length }} 个榜单</span></div>
           <div class="rsc-check-grid">
             <label v-for="opt in group.items" :key="opt.value" class="rsc-check-card">
@@ -115,7 +115,7 @@
 
       <!-- Tab 3: 剧集与动漫 -->
       <div v-else-if="tab === 'tv'" class="rsc-feed-groups">
-        <section v-for="group in groupedPresets(presets.tv)" :key="group.key" class="rsc-feed-group">
+        <section v-for="group in groupedPresets(presets.tv)" :key="group.key" class="rsc-feed-group" :class="`rsc-feed-group--${group.key}`">
           <div class="rsc-group-title"><strong>{{ group.label }}</strong><span>{{ group.items.length }} 个榜单</span></div>
           <div class="rsc-check-grid">
             <label v-for="opt in group.items" :key="opt.value" class="rsc-check-card">
@@ -324,9 +324,13 @@ onMounted(() => {
 .rsc-section-head h4 { margin: 0; font-size: 18px; }
 .rsc-section-head p { margin: 4px 0 0; color: var(--rs-muted); font-size: 12px; }
 .rsc-feed-groups { display: flex; flex-direction: column; gap: 18px; }
-.rsc-feed-group { padding: 12px 14px 14px; border: 1px solid var(--rs-border); border-radius: 14px; background: color-mix(in srgb, var(--rs-soft) 55%, var(--rs-bg)); }
-.rsc-group-title { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-.rsc-group-title strong { font-size: 13px; }
+.rsc-feed-group { --group-color: #64748b; --group-bg: #f8fafc; --group-border: #e2e8f0; padding: 13px 14px 14px; border: 1px solid var(--group-border); border-radius: 14px; background: var(--group-bg); }
+.rsc-feed-group--tmdb { --group-color: #2563eb; --group-bg: #eff6ff; --group-border: #bfdbfe; }
+.rsc-feed-group--douban { --group-color: #059669; --group-bg: #ecfdf5; --group-border: #a7f3d0; }
+.rsc-feed-group--mix { --group-color: #7c3aed; --group-bg: #f5f3ff; --group-border: #ddd6fe; }
+.rsc-group-title { display: flex; align-items: center; gap: 9px; margin-bottom: 11px; }
+.rsc-group-title::before { content: ''; width: 4px; height: 18px; border-radius: 999px; background: var(--group-color); }
+.rsc-group-title strong { color: var(--group-color); font-size: 14px; }
 .rsc-group-title span { color: var(--rs-muted); font-size: 11px; }
 
 .rsc-content {
@@ -392,7 +396,7 @@ onMounted(() => {
   align-content: start;
 }
 
-.rsc-check-card {
+.rsc-check-card { 
   display: flex;
   align-items: center;
   gap: 10px;
@@ -401,22 +405,25 @@ onMounted(() => {
   padding: 11px 13px;
   border-radius: 12px;
   border: 1px solid var(--rs-border);
-  background: var(--rs-bg);
+  background: rgba(255, 255, 255, .78);
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
 
 .rsc-check-card:hover, .rsc-check-card:has(input:checked) {
-  border-color: color-mix(in srgb, var(--rs-primary) 55%, var(--rs-border));
-  background: color-mix(in srgb, var(--rs-primary) 7%, var(--rs-bg));
+  border-color: color-mix(in srgb, var(--group-color, var(--rs-primary)) 55%, var(--rs-border));
+  background: color-mix(in srgb, var(--group-color, var(--rs-primary)) 9%, #fff);
 }
 .rsc-check-card:has(input:checked) {
-  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.08);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--group-color, var(--rs-primary)) 16%, transparent);
 }
 .rsc-check-card input[type='checkbox'], .rsc-switch input[type='checkbox'] {
-  accent-color: var(--rs-primary);
   flex: 0 0 auto;
 }
+.rsc-check-card input[type='checkbox'] { appearance: none; width: 18px; height: 18px; margin: 0 2px 0 0; border: 2px solid #94a3b8; border-radius: 5px; background: #fff; position: relative; cursor: pointer; }
+.rsc-check-card input[type='checkbox']:checked { border-color: var(--group-color, var(--rs-primary)); background: var(--group-color, var(--rs-primary)); }
+.rsc-check-card input[type='checkbox']:checked::after { content: ''; position: absolute; width: 5px; height: 9px; left: 5px; top: 1px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.rsc-switch input[type='checkbox'] { accent-color: var(--rs-primary); }
 .rsc-check-name { font-size: 13px; font-weight: 700; line-height: 1.35; }
 .rsc-check-desc { font-size: 11px; color: var(--rs-muted); margin-top: 4px; line-height: 1.35; }
 
