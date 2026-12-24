@@ -329,8 +329,8 @@
                       >
                         {{ subscribingKey === itemKey(item) ? '订阅中…' : '+ 订阅' }}
                       </button>
-                      <span v-else class="rs-ov-done">
-                        {{ '已订阅' }}
+                      <span v-else class="rs-ov-done" :class="{ 'rs-ov-done--exists': item.status === 'exists' }">
+                        {{ item.status === 'exists' ? '已入库' : '已订阅' }}
                       </span>
                     </div>
                   </div>
@@ -868,7 +868,7 @@ function itemScore(it) {
 function statusBadge(it) {
   return {
     subscribed: '已订阅',
-    exists: '已订阅',
+    exists: '已入库',
     pending_confirm: '待确认',
     failed: '识别失败',
   }[it.status] || ''
