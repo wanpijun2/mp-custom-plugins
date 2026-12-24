@@ -125,6 +125,61 @@
         </button>
       </div>
 
+      <!-- 首页仪表盘：刷新日历 + 订阅动态 -->
+      <div v-if="activeTab === 'overview'" class="rs-dashboard">
+        <section class="rs-dashboard-card rs-calendar-card">
+          <div class="rs-dashboard-head">
+            <div>
+              <div class="rs-dashboard-title">刷新日历</div>
+              <div class="rs-dashboard-sub">最近 7 天的榜单刷新情况</div>
+            </div>
+            <span class="rs-dashboard-total">{{ state.history.length }} 次记录</span>
+          </div>
+          <div class="rs-calendar-grid">
+            <button
+              v-for="day in calendarDays"
+              :key="day.key"
+              class="rs-calendar-day"
+              :class="{ 'is-active': selectedCalendarDay === day.key || (!selectedCalendarDay && day.key === calendarDays[calendarDays.length - 1]?.key) }"
+              @click="selectCalendarDay(day.key)"
+            >
+              <span class="rs-calendar-week">{{ day.week }}</span>
+              <strong>{{ day.label }}</strong>
+              <span class="rs-calendar-count">{{ day.count ? `${day.count} 次` : '—' }}</span>
+              <span v-if="day.newCount" class="rs-calendar-new">+{{ day.newCount }} 部</span>
+            </button>
+          </div>
+          <div class="rs-calendar-summary">
+            <span>{{ selectedCalendarLabel }}</span>
+            <span>刷新 {{ selectedCalendarEntries.length }} 次</span>
+            <span class="rs-text-ok">新增 {{ selectedCalendarNewCount }} 部</span>
+            <span v-if="selectedCalendarFailedCount" class="rs-text-err">失败 {{ selectedCalendarFailedCount }} 次</span>
+          </div>
+        </section>
+
+        <section class="rs-dashboard-card rs-subscribe-card">
+          <div class="rs-dashboard-head">
+            <div>
+              <div class="rs-dashboard-title">订阅动态</div>
+              <div class="rs-dashboard-sub">最近几次刷新结果</div>
+            </div>
+            <button class="rs-link-btn" @click="activeTab = 'history'">查看全部</button>
+          </div>
+          <div v-if="!state.history.length" class="rs-dashboard-empty">完成首次刷新后，这里会显示订阅结果。</div>
+          <div v-else class="rs-run-list">
+            <div v-for="(run, i) in state.history.slice(0, 4)" :key="`${run.finished_at || run.started_at}-${i}`" class="rs-run-row">
+              <div class="rs-run-time">{{ compactDate(run.finished_at || run.started_at) }}</div>
+              <div class="rs-run-main">
+                <span>{{ run.feed_count || 0 }} 个榜单</span>
+                <span class="rs-text-ok">新增 {{ run.subscribed_count || 0 }}</span>
+                <span>已存在 {{ run.exists_count || 0 }}</span>
+                <span v-if="run.failed_count" class="rs-text-err">失败 {{ run.failed_count }}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
       <!-- 1. 榜单视图（总览 / 电影 / 剧集与动漫 / BangumiTV） -->
       <template v-if="['overview', 'movie', 'tv', 'bangumi'].includes(activeTab)">
         <div v-for="sec in visibleSections" :key="sec.key" class="rs-section" :class="`rs-section--${sec.key}`">
@@ -428,6 +483,61 @@ const tabs = computed(() => [
   { key: 'pending', label: '待确认', badge: state.pending_confirm.length },
   { key: 'history', label: '刷新记录', badge: 0 },
 ])
+
+function historyDate(value) {
+  const match = String(value || '').match(/^(\d{4}-\d{2}-\d{2})/)
+  return match ? match[1] : ''
+}
+
+function formatDay(date) {
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const d = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+const calendarDays = computed(() => {
+  const now = new Date()
+  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+  return Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(now)
+    date.setHours(0, 0, 0, 0)
+    date.setDate(now.getDate() - (6 - index))
+    const key = formatDay(date)
+    const entries = state.history.filter(run => historyDate(run.finished_at || run.started_at) === key)
+    return {
+      key,
+      week: weekdays[date.getDay()],
+      label: `${date.getMonth() + 1}/${date.getDate()}`,
+      count: entries.length,
+      newCount: entries.reduce((sum, run) => sum + Number(run.subscribed_count || 0), 0),
+      entries,
+    }
+  })
+})
+
+const selectedCalendarDay = ref('')
+const selectedCalendarEntries = computed(() => {
+  const fallback = calendarDays.value[calendarDays.value.length - 1]?.key || ''
+  const key = selectedCalendarDay.value || fallback
+  return state.history.filter(run => historyDate(run.finished_at || run.started_at) === key)
+})
+const selectedCalendarLabel = computed(() => {
+  const fallback = calendarDays.value[calendarDays.value.length - 1]
+  const day = calendarDays.value.find(item => item.key === (selectedCalendarDay.value || fallback?.key))
+  return day ? `${day.week} ${day.label}` : '最近 7 天'
+})
+const selectedCalendarNewCount = computed(() => selectedCalendarEntries.value.reduce((sum, run) => sum + Number(run.subscribed_count || 0), 0))
+const selectedCalendarFailedCount = computed(() => selectedCalendarEntries.value.reduce((sum, run) => sum + Number(run.failed_count || 0), 0))
+
+function selectCalendarDay(key) {
+  selectedCalendarDay.value = key
+}
+
+function compactDate(value) {
+  const text = String(value || '')
+  return text.length >= 16 ? text.slice(5, 16) : text || '—'
+}
 
 function showToast(text, type = 'info') {
   toast.text = text
@@ -930,6 +1040,38 @@ onBeforeUnmount(() => {
   to { transform: rotate(360deg); }
 }
 
+/* 首页仪表盘 */
+.rs-dashboard {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.65fr);
+  gap: 14px;
+  margin-bottom: 18px;
+}
+.rs-dashboard-card {
+  min-width: 0;
+  border: 1px solid var(--rs-border);
+  border-radius: 14px;
+  background: var(--rs-panel, rgba(255, 255, 255, 0.72));
+  padding: 14px 16px;
+}
+.rs-dashboard-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.rs-dashboard-title { font-size: 15px; font-weight: 800; }
+.rs-dashboard-sub, .rs-dashboard-total { color: var(--rs-muted); font-size: 11px; }
+.rs-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-top: 13px; }
+.rs-calendar-day { min-width: 0; padding: 8px 4px 7px; border: 1px solid var(--rs-border); border-radius: 9px; background: transparent; color: inherit; cursor: pointer; text-align: center; }
+.rs-calendar-day:hover, .rs-calendar-day.is-active { border-color: var(--rs-primary); background: rgba(124, 104, 238, 0.1); }
+.rs-calendar-week, .rs-calendar-count, .rs-calendar-new { display: block; font-size: 10px; color: var(--rs-muted); }
+.rs-calendar-day strong { display: block; margin: 3px 0; font-size: 12px; }
+.rs-calendar-new { color: #059669; font-weight: 700; }
+.rs-calendar-summary { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--rs-border); font-size: 11px; color: var(--rs-muted); }
+.rs-subscribe-card { display: flex; flex-direction: column; }
+.rs-run-list { margin-top: 9px; }
+.rs-run-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--rs-border); }
+.rs-run-row:last-child { border-bottom: 0; }
+.rs-run-time { width: 72px; flex-shrink: 0; font-size: 11px; color: var(--rs-muted); }
+.rs-run-main { display: flex; flex-wrap: wrap; gap: 4px 9px; font-size: 11px; }
+.rs-dashboard-empty { margin-top: 16px; color: var(--rs-muted); font-size: 12px; }
+
 /* 分区 */
 .rs-section {
   margin-bottom: 18px;
@@ -1067,16 +1209,16 @@ onBeforeUnmount(() => {
 
 .rs-rail {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 18px 16px;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 14px 12px;
   overflow: visible;
   padding: 4px 2px 8px;
 }
 
 .rs-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 18px 16px;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 14px 12px;
   padding: 4px 0 8px;
 }
 
@@ -1329,11 +1471,12 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 1180px) {
-  .rs-rail, .rs-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .rs-rail, .rs-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
 
 @media (max-width: 900px) {
-  .rs-rail, .rs-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 12px; }
+  .rs-dashboard { grid-template-columns: 1fr; }
+  .rs-rail, .rs-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px 12px; }
   .rs-section { padding: 12px 12px 6px; }
 }
 
