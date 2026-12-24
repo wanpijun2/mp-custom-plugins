@@ -1,5 +1,5 @@
 <template>
-  <div class="rs-root" :class="{ 'rs-root--full': appPage }">
+  <div class="rs-root" :class="{ 'rs-root--full': appPage, 'rs-root--detail-hidden': detailActive }">
     <!-- 顶部命令栏 -->
     <header class="rs-header">
       <div class="rs-header-left">
@@ -181,7 +181,7 @@
       <!-- 1. 榜单视图（总览 / 电影 / 剧集与动漫 / BangumiTV） -->
       <template v-if="['overview', 'movie', 'tv', 'bangumi'].includes(activeTab)">
         <div v-for="sec in visibleSections" :key="sec.key" class="rs-section" :class="`rs-section--${sec.key}`">
-          <div class="rs-section-head">
+          <div class="rs-section-head" @click="toggleSection(sec.key)">
             <div class="rs-section-title-wrap">
               <span class="rs-accent-bar" :class="`rs-accent--${sec.key}`"></span>
               <h3 class="rs-section-title">{{ sec.title }}</h3>
@@ -190,17 +190,21 @@
             <button
               class="rs-btn rs-btn--sm rs-btn--ghost"
               :disabled="busy || state.refreshing"
-              @click="triggerRefresh('refresh_section', { section: sec.key })"
+              @click.stop="triggerRefresh('refresh_section', { section: sec.key })"
             >
               刷新本区
             </button>
+            <button class="rs-section-toggle" :aria-label="collapsedSections[sec.key] ? '展开分区' : '折叠分区'" @click.stop="toggleSection(sec.key)">
+              {{ collapsedSections[sec.key] ? '展开' : '折叠' }}
+            </button>
           </div>
 
-          <div v-if="!sec.feeds.length" class="rs-empty">
-            尚未启用任何{{ sec.title }}，请在插件设置中勾选开启。
-          </div>
+          <div v-show="!collapsedSections[sec.key]" class="rs-section-content">
+            <div v-if="!sec.feeds.length" class="rs-empty">
+              尚未启用任何{{ sec.title }}，请在插件设置中勾选开启。
+            </div>
 
-          <div v-for="feed in sec.feeds" :key="feed.id" class="rs-feed">
+            <div v-for="feed in sec.feeds" :key="feed.id" class="rs-feed">
             <div class="rs-feed-head">
               <div class="rs-feed-meta">
                 <span class="rs-feed-name">{{ feed.name }}</span>
@@ -324,6 +328,7 @@
                 ›
               </button>
             </div>
+            </div>
           </div>
         </div>
       </template>
@@ -429,6 +434,7 @@ const props = defineProps({
 const emit = defineEmits(['close', 'switch'])
 
 const activeTab = ref('overview')
+const detailActive = ref(false)
 const activeSource = ref('all')
 const searchQuery = ref('')
 const loading = ref(false)
@@ -436,6 +442,7 @@ const loadedOnce = ref(false)
 const busy = ref(false)
 const subscribingKey = ref('')
 const expandedFeeds = reactive({})
+const collapsedSections = reactive({})
 const railRefs = new Map()
 const toast = reactive({ text: '', type: 'info' })
 let toastTimer = null
@@ -694,9 +701,16 @@ function openDetail(item) {
   if (window.location.hash === hash) {
     window.dispatchEvent(new HashChangeEvent('hashchange'))
   } else {
+    detailActive.value = true
     window.location.hash = hash
   }
-  // 不主动关闭插件面板。这样从 MoviePilot 媒体详情返回时，仍能回到本插件页面。
+  if (window.location.hash === hash) detailActive.value = true
+}
+
+function handleRouteChange() {
+  if (!window.location.hash.startsWith('#/media')) {
+    detailActive.value = false
+  }
 }
 
 function setRailRef(id, el) {
@@ -712,6 +726,10 @@ function scrollRail(id, dir) {
 
 function toggleExpand(id) {
   expandedFeeds[id] = !expandedFeeds[id]
+}
+
+function toggleSection(key) {
+  collapsedSections[key] = !collapsedSections[key]
 }
 
 function filterFeedItems(items) {
@@ -774,11 +792,13 @@ function itemMeta(it) {
 
 onMounted(() => {
   fetchState(false)
+  window.addEventListener('hashchange', handleRouteChange)
 })
 
 onBeforeUnmount(() => {
   stopPolling()
   clearTimeout(toastTimer)
+  window.removeEventListener('hashchange', handleRouteChange)
 })
 </script>
 
@@ -803,6 +823,9 @@ onBeforeUnmount(() => {
   margin: 0 auto;
   padding: 20px 26px 40px;
   background: transparent;
+}
+.rs-root--detail-hidden {
+  display: none !important;
 }
 
 .rs-header {
@@ -1110,7 +1133,9 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   margin-bottom: 12px;
+  cursor: pointer;
 }
+.rs-section-toggle { border: 0; background: transparent; color: var(--rs-primary); font-size: 12px; cursor: pointer; padding: 5px 8px; }
 
 .rs-section-title-wrap {
   display: flex;
