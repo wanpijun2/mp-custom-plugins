@@ -467,4 +467,62 @@ onMounted(() => {
   .rsc-check-grid { grid-template-columns: 1fr; }
   .rsc-content { height: clamp(380px, 58vh, 520px); }
 }
+
+/* MoviePilot 深色主题。显式覆盖浅色榜单卡片，避免主题变量与白色背景冲突。 */
+:global(html.v-theme--dark) .rsc-root,
+:global(html[data-color-scheme="dark"]) .rsc-root,
+:global(html[data-theme="dark"]) .rsc-root,
+:global(body.dark) .rsc-root {
+  --rs-bg: #151922;
+  --rs-fg: #eef2f7;
+  --rs-muted: #9aa5b5;
+  --rs-border: rgba(226, 232, 240, .14);
+  --rs-soft: rgba(148, 163, 184, .10);
+  color-scheme: dark;
+  background: var(--rs-bg);
+}
+:global(html.v-theme--dark) .rsc-feed-group,
+:global(html[data-color-scheme="dark"]) .rsc-feed-group,
+:global(html[data-theme="dark"]) .rsc-feed-group,
+:global(body.dark) .rsc-feed-group { --group-bg: rgba(148, 163, 184, .08); --group-border: rgba(226, 232, 240, .14); }
+:global(html.v-theme--dark) .rsc-feed-group--tmdb,
+:global(html[data-color-scheme="dark"]) .rsc-feed-group--tmdb,
+:global(html[data-theme="dark"]) .rsc-feed-group--tmdb,
+:global(body.dark) .rsc-feed-group--tmdb { --group-bg: rgba(37, 99, 235, .13); --group-border: rgba(96, 165, 250, .30); }
+:global(html.v-theme--dark) .rsc-feed-group--douban,
+:global(html[data-color-scheme="dark"]) .rsc-feed-group--douban,
+:global(html[data-theme="dark"]) .rsc-feed-group--douban,
+:global(body.dark) .rsc-feed-group--douban { --group-bg: rgba(5, 150, 105, .13); --group-border: rgba(52, 211, 153, .28); }
+:global(html.v-theme--dark) .rsc-feed-group--mix,
+:global(html[data-color-scheme="dark"]) .rsc-feed-group--mix,
+:global(html[data-theme="dark"]) .rsc-feed-group--mix,
+:global(body.dark) .rsc-feed-group--mix { --group-bg: rgba(124, 58, 237, .14); --group-border: rgba(167, 139, 250, .30); }
+:global(html.v-theme--dark) .rsc-check-card,
+:global(html[data-color-scheme="dark"]) .rsc-check-card,
+:global(html[data-theme="dark"]) .rsc-check-card,
+:global(body.dark) .rsc-check-card { background: rgba(30, 36, 48, .88); border-color: rgba(226, 232, 240, .14); }
+:global(html.v-theme--dark) .rsc-check-card:hover,
+:global(html.v-theme--dark) .rsc-check-card:has(input:checked),
+:global(html[data-color-scheme="dark"]) .rsc-check-card:hover,
+:global(html[data-color-scheme="dark"]) .rsc-check-card:has(input:checked),
+:global(html[data-theme="dark"]) .rsc-check-card:hover,
+:global(html[data-theme="dark"]) .rsc-check-card:has(input:checked),
+:global(body.dark) .rsc-check-card:hover,
+:global(body.dark) .rsc-check-card:has(input:checked) { background: color-mix(in srgb, var(--group-color, var(--rs-primary)) 16%, #1e2430); }
+:global(html.v-theme--dark) .rsc-check-card input[type='checkbox'],
+:global(html[data-color-scheme="dark"]) .rsc-check-card input[type='checkbox'],
+:global(html[data-theme="dark"]) .rsc-check-card input[type='checkbox'],
+:global(body.dark) .rsc-check-card input[type='checkbox'] { background: #202735; border-color: #64748b; }
+:global(html.v-theme--dark) .rsc-field input,
+:global(html.v-theme--dark) .rsc-field select,
+:global(html.v-theme--dark) .rsc-field textarea,
+:global(html[data-color-scheme="dark"]) .rsc-field input,
+:global(html[data-color-scheme="dark"]) .rsc-field select,
+:global(html[data-color-scheme="dark"]) .rsc-field textarea,
+:global(html[data-theme="dark"]) .rsc-field input,
+:global(html[data-theme="dark"]) .rsc-field select,
+:global(html[data-theme="dark"]) .rsc-field textarea,
+:global(body.dark) .rsc-field input,
+:global(body.dark) .rsc-field select,
+:global(body.dark) .rsc-field textarea { background: #1d2430; color: #eef2f7; border-color: rgba(226, 232, 240, .16); }
 </style>

@@ -1640,4 +1640,54 @@ onBeforeUnmount(() => {
   .rs-tabs { width: 100%; overflow-x: auto; flex-wrap: nowrap; }
   .rs-tab { white-space: nowrap; }
 }
+
+/* MoviePilot 深色主题适配。面板、日历和历史卡片跟随主题，海报与状态色保持不变。 */
+html.v-theme--dark .rs-root,
+html[data-color-scheme="dark"] .rs-root,
+html[data-theme="dark"] .rs-root,
+body.dark .rs-root {
+  --rs-bg: #151922;
+  --rs-fg: #eef2f7;
+  --rs-muted: #9aa5b5;
+  --rs-border: rgba(226, 232, 240, .14);
+  --rs-soft: rgba(148, 163, 184, .10);
+  --rs-panel: #1b2230;
+  color-scheme: dark;
+}
+html.v-theme--dark .rs-dashboard-card,
+html[data-color-scheme="dark"] .rs-dashboard-card,
+html[data-theme="dark"] .rs-dashboard-card,
+body.dark .rs-dashboard-card { background: #1b2230; border-color: rgba(226, 232, 240, .14); }
+html.v-theme--dark .rs-calendar-day,
+html[data-color-scheme="dark"] .rs-calendar-day,
+html[data-theme="dark"] .rs-calendar-day,
+body.dark .rs-calendar-day { background: #202735; border-color: rgba(226, 232, 240, .14); }
+html.v-theme--dark .rs-calendar-day:hover,
+html.v-theme--dark .rs-calendar-day.is-active,
+html[data-color-scheme="dark"] .rs-calendar-day:hover,
+html[data-color-scheme="dark"] .rs-calendar-day.is-active,
+html[data-theme="dark"] .rs-calendar-day:hover,
+html[data-theme="dark"] .rs-calendar-day.is-active,
+body.dark .rs-calendar-day:hover,
+body.dark .rs-calendar-day.is-active { background: rgba(124, 104, 238, .22); }
+html.v-theme--dark .rs-section,
+html[data-color-scheme="dark"] .rs-section,
+html[data-theme="dark"] .rs-section,
+body.dark .rs-section { background: rgba(148, 163, 184, .075); border-color: rgba(226, 232, 240, .14); }
+html.v-theme--dark .rs-section--bangumi,
+html[data-color-scheme="dark"] .rs-section--bangumi,
+html[data-theme="dark"] .rs-section--bangumi,
+body.dark .rs-section--bangumi { background: rgba(126, 87, 194, .14); border-color: rgba(167, 139, 250, .26); }
+html.v-theme--dark .rs-subscription-row,
+html.v-theme--dark .rs-run-row,
+html[data-color-scheme="dark"] .rs-subscription-row,
+html[data-color-scheme="dark"] .rs-run-row,
+html[data-theme="dark"] .rs-subscription-row,
+html[data-theme="dark"] .rs-run-row,
+body.dark .rs-subscription-row,
+body.dark .rs-run-row { border-color: rgba(226, 232, 240, .12); }
+html.v-theme--dark .rs-tab.is-active,
+html[data-color-scheme="dark"] .rs-tab.is-active,
+html[data-theme="dark"] .rs-tab.is-active,
+body.dark .rs-tab.is-active { background: #252d3d; }
 </style>
