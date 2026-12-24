@@ -15,9 +15,8 @@
 ## 2. 安装与更新方式
 
 ### 方式 A：通过自建 GitHub 插件仓库安装（推荐，支持一键更新）
-1. 将本目录（包含 `package.v3.json` 和 `plugins.v3/rankingsubscribe/`）推送到你的 GitHub 仓库（例如 `https://github.com/<你的用户名>/mp-ranking-subscribe`）。
-2. 打开 MoviePilot V3 → **插件 → 插件市场 → 插件仓库设置**，添加你的仓库地址。
-3. 在插件市场中搜索 **「榜单订阅助手」** 点击安装；后续有更新直接在市场点更新即可。
+1. 在 MoviePilot V3 → **插件 → 插件市场 → 插件仓库设置** 中添加仓库地址：`https://github.com/wanpijun2/mp-custom-plugins/`。
+2. 刷新插件市场后搜索 **「榜单订阅助手」** 点击安装；后续有更新直接在市场点更新即可。
 
 ### 方式 B：本地手动安装到 MoviePilot 容器
 1. 将 `plugins.v3/rankingsubscribe` 整个文件夹复制到 MoviePilot 容器插件目录（或宿主机挂载的插件目录）下的 `app/plugins/rankingsubscribe/`。

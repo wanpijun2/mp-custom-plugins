@@ -195,7 +195,7 @@ class RankingSubscribe(_PluginBase):
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/tmdb.png"
     plugin_version = "3.0.0"
     plugin_author = "wanpijun2"
-    author_url = "https://github.com/wanpijun2/MoviePilot-Plugins"
+    author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
     plugin_order = 20
     # 管理员权限保护（MoviePilot 约定：1 为管理员级，确保普通用户无法篡改配置或触发刷新）
