@@ -29,10 +29,12 @@ function cleanArtifacts() {
         source = source.replace("_='/'", "_='./'")
         const cssFiles = [...source.matchAll(/[A-Za-z0-9_-]+\.css/g)].map(match => match[0])
         const uniqueCssFiles = [...new Set(cssFiles)]
-        if (uniqueCssFiles.length > 0 && !source.includes('__rankingSubscribeCssReady')) {
-          const cssList = JSON.stringify(uniqueCssFiles)
-          const preload = `const __rankingSubscribeCssReady=(()=>{const e=${cssList};return Promise.all(e.map(t=>new Promise(r=>{const n=document.createElement('link');n.rel='stylesheet';n.href=new URL('./'+t,import.meta.url).href;n.onload=()=>r();n.onerror=()=>r();document.head.appendChild(n)})))})();await __rankingSubscribeCssReady;`
-          source = source.replace('const y={},', `${preload}const y={},`)
+        if (uniqueCssFiles.length > 0 && !source.includes('__rankingSubscribeInlineCss')) {
+          const cssText = uniqueCssFiles
+            .map(file => readFileSync(resolve(outDir, 'assets', file), 'utf8'))
+            .join('\n')
+          const inlineCss = `const __rankingSubscribeInlineCss=${JSON.stringify(cssText)};if(typeof document!=='undefined'&&!document.querySelector('[data-ranking-subscribe-css]')){const e=document.createElement('style');e.setAttribute('data-ranking-subscribe-css','');e.textContent=__rankingSubscribeInlineCss;document.head.appendChild(e)}`
+          source = source.replace('const y={},', `${inlineCss};const y={},`)
         }
         writeFileSync(remoteEntry, source, 'utf8')
       }
