@@ -201,7 +201,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png"
-    plugin_version = "3.0.5"
+    plugin_version = "3.0.6"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -417,13 +417,24 @@ class RankingSubscribe(_PluginBase):
             return {"success": True, "message": "未启用任何榜单"}
         return self._execute_feeds(feeds, send_notify=True)
 
+    def _trigger_async_feeds(self, feeds: List[Any], send_notify: bool, label: str) -> Dict[str, Any]:
+        """后台线程执行刷新，接口立即返回，避免前端等待超时误报「刷新失败」。"""
+        if self._lock.locked():
+            return {"success": True, "message": "已有刷新任务正在后台运行，请稍候重新打开查看"}
+
+        def _worker():
+            self._execute_feeds(feeds, send_notify=send_notify)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"success": True, "message": f"已在后台开始刷新{label}（共 {len(feeds)} 个榜单），请稍候重新打开查看"}
+
     # ---------- 管理员 API 端点 ----------
 
     def api_refresh_all(self) -> Dict[str, Any]:
         feeds = [f for f in build_effective_feeds(self._config) if f.enabled]
         if not feeds:
             return {"success": False, "message": "当前没有已启用的榜单"}
-        return self._execute_feeds(feeds, send_notify=True)
+        return self._trigger_async_feeds(feeds, send_notify=True, label="全部榜单")
 
     def api_refresh_section(
         self,
@@ -440,7 +451,7 @@ class RankingSubscribe(_PluginBase):
         ]
         if not feeds:
             return {"success": False, "message": f"分区「{sec}」下没有已启用的榜单"}
-        return self._execute_feeds(feeds, send_notify=True)
+        return self._trigger_async_feeds(feeds, send_notify=True, label=f"分区 {sec}")
 
     def api_refresh_feed(
         self,
@@ -451,7 +462,7 @@ class RankingSubscribe(_PluginBase):
         feeds = [f for f in build_effective_feeds(self._config) if f.id == fid]
         if not feeds:
             return {"success": False, "message": f"未找到榜单：{fid}"}
-        return self._execute_feeds(feeds, send_notify=False)
+        return self._trigger_async_feeds(feeds, send_notify=False, label=f"「{feeds[0].name}」")
 
     def api_retry_failed(self) -> Dict[str, Any]:
         latest = self.get_data(self._DATA_KEY_LATEST) or {}
@@ -463,7 +474,7 @@ class RankingSubscribe(_PluginBase):
         if not failed_ids:
             return {"success": True, "message": "当前没有需要重试的失败榜单"}
         feeds = [f for f in build_effective_feeds(self._config) if f.id in failed_ids]
-        return self._execute_feeds(feeds, send_notify=False)
+        return self._trigger_async_feeds(feeds, send_notify=False, label="失败榜单")
 
     def api_confirm_pending(
         self,

@@ -58,13 +58,24 @@ def _stat_pill(label: str, value: Any, color: str = "primary") -> Dict[str, Any]
     }
 
 
+def _resolve_poster_url(poster: str) -> str:
+    """豆瓣与 Bangumi 图片存在防盗链，通过 MoviePilot 内置图片代理加载并缓存。"""
+    url = (poster or "").strip()
+    if not url:
+        return ""
+    lower = url.lower()
+    if any(host in lower for host in ("doubanio.com", "douban.com", "bgm.tv", "bangumi.tv")):
+        return f"/api/v1/system/img/1?imgurl={quote(url, safe='')}&cache=true"
+    return url
+
+
 def _build_item_card(item: Dict[str, Any], rank_idx: int = 0) -> Dict[str, Any]:
     """Emby / MoviePilot 发现页风格的紧凑横滑海报卡片（宽 126px，圆角浮雕海报 + 极简底部信息）。"""
     status = item.get("status") or "pending"
     status_text, status_color = STATUS_META.get(status, ("未知", "secondary"))
     title = item.get("title") or "未知标题"
     year = item.get("year") or ""
-    poster = item.get("poster") or ""
+    poster = _resolve_poster_url(item.get("poster") or "")
 
     # 评分展示：TMDB / 豆瓣 / Bangumi 分开标明
     score_str = ""
@@ -102,7 +113,7 @@ def _build_item_card(item: Dict[str, Any], rank_idx: int = 0) -> Dict[str, Any]:
     card_props: Dict[str, Any] = {
         "variant": "flat",
         "color": "transparent",
-        "class": "pa-0",
+        "class": "pa-0 mr-3",
         "style": "width: 126px; min-width: 126px; max-width: 126px; flex: 0 0 auto; cursor: pointer;",
     }
     if href:
@@ -302,15 +313,18 @@ def _build_feed_card(
     if items:
         content_blocks.append(
             {
-                "component": "div",
+                "component": "VSlideGroup",
                 "props": {
-                    "style": (
-                        "display: flex; flex-wrap: nowrap; overflow-x: auto; "
-                        "gap: 12px; padding: 2px 2px 10px 2px; "
-                        "scrollbar-width: thin; -webkit-overflow-scrolling: touch;"
-                    ),
+                    "show-arrows": True,
+                    "class": "py-1",
                 },
-                "content": [_build_item_card(it, idx + 1) for idx, it in enumerate(items[:20])],
+                "content": [
+                    {
+                        "component": "VSlideGroupItem",
+                        "content": [_build_item_card(it, idx + 1)],
+                    }
+                    for idx, it in enumerate(items[:20])
+                ],
             }
         )
     else:
