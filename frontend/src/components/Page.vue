@@ -24,7 +24,7 @@
           </template>
           <template v-if="state.stats.failed_count">
             <span class="rs-sep">·</span>
-            <span class="rs-text-err">失败 <b>{{ state.stats.failed_count }}</b></span>
+            <span class="rs-text-err" title="未能匹配到 MoviePilot 媒体">识别失败 <b>{{ state.stats.failed_count }}</b> 项</span>
           </template>
         </div>
       </div>
@@ -131,7 +131,7 @@
           <div class="rs-dashboard-head">
             <div>
               <div class="rs-dashboard-title">刷新日历</div>
-              <div class="rs-dashboard-sub">最近 7 天的榜单刷新情况</div>
+              <div class="rs-dashboard-sub">最近 7 天的刷新记录 · 点击日期查看明细</div>
             </div>
             <span class="rs-dashboard-total">{{ state.history.length }} 次记录</span>
           </div>
@@ -153,7 +153,8 @@
             <span>{{ selectedCalendarLabel }}</span>
             <span class="rs-text-ok">新增 {{ selectedCalendarNewCount }} 部</span>
             <span>已存在 {{ selectedCalendarExistsCount }} 部</span>
-            <span v-if="selectedCalendarFailedCount" class="rs-text-err">失败 {{ selectedCalendarFailedCount }} 部</span>
+            <span v-if="selectedCalendarFailedCount" class="rs-text-err" title="未能匹配到 MoviePilot 媒体">识别失败 {{ selectedCalendarFailedCount }} 部</span>
+            <span v-if="selectedCalendarFailedCount" class="rs-calendar-help">未匹配到 MoviePilot 媒体，可点顶部“重试失败”</span>
           </div>
         </section>
 
@@ -250,7 +251,7 @@
                 aria-label="向左滚动"
                 @click="scrollRail(feed.id, -1)"
               >
-                ‹
+                ←
               </button>
 
               <div
@@ -285,7 +286,7 @@
                     <span
                       v-if="item.status === 'subscribed' || item.status === 'exists'"
                       class="rs-check-badge"
-                      :title="item.status === 'subscribed' ? '已订阅' : '已存在于订阅列表'"
+                      title="已订阅"
                     >
                       ✓
                     </span>
@@ -318,7 +319,7 @@
                         {{ subscribingKey === itemKey(item) ? '订阅中…' : '+ 订阅' }}
                       </button>
                       <span v-else class="rs-ov-done">
-                        {{ item.status === 'subscribed' ? '已订阅' : '已存在' }}
+                        {{ '已订阅' }}
                       </span>
                     </div>
                   </div>
@@ -336,7 +337,7 @@
                 aria-label="向右滚动"
                 @click="scrollRail(feed.id, 1)"
               >
-                ›
+                →
               </button>
             </div>
             </div>
@@ -423,7 +424,7 @@
                 <small>{{ item.subscribed_at || '订阅时间未知' }}</small>
               </div>
               <span class="rs-history-status">订阅成功</span>
-              <span class="rs-history-arrow">›</span>
+              <span class="rs-history-arrow">→</span>
             </button>
           </div>
         </div>
@@ -844,7 +845,7 @@ function itemScore(it) {
 function statusBadge(it) {
   return {
     subscribed: '已订阅',
-    exists: '已存在',
+    exists: '已订阅',
     pending_confirm: '待确认',
     failed: '识别失败',
   }[it.status] || ''
@@ -1690,4 +1691,14 @@ html.v-theme--dark .rs-tab.is-active,
 html[data-color-scheme="dark"] .rs-tab.is-active,
 html[data-theme="dark"] .rs-tab.is-active,
 body.dark .rs-tab.is-active { background: #252d3d; }
+
+/* 状态与轮播控件微调 */
+.rs-check-badge { width: 20px; height: 20px; right: 6px; bottom: 6px; border-width: 1.5px; font-size: 12px; }
+.rs-scroll-btn { font-family: Arial, sans-serif; font-size: 22px; line-height: 26px; padding: 0 0 3px; box-sizing: border-box; }
+.rs-calendar-card { background: linear-gradient(135deg, rgba(99, 102, 241, .035), transparent 58%); }
+.rs-calendar-summary { align-items: center; }
+.rs-calendar-summary .rs-text-err { padding: 3px 8px; border-radius: 999px; background: rgba(239, 68, 68, .10); }
+.rs-calendar-help { color: var(--rs-muted); font-size: 10px; }
+.rs-dashboard-total { padding: 4px 9px; border-radius: 999px; background: var(--rs-soft); }
+.rs-subscription-row { min-height: 50px; }
 </style>

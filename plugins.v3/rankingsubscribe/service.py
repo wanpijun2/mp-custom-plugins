@@ -3,6 +3,7 @@
 """
 
 from datetime import datetime
+import json
 from typing import Any, Callable, Dict, List, Optional, Protocol, Set, Tuple
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
@@ -21,6 +22,9 @@ from .presets import (
 from .rss_parser import fetch_rss_feed
 
 
+
+# 豆瓣 RSS 有些条目不带封面。按 ID 懒加载一次并在进程内缓存，避免重复请求。
+_DOUBAN_POSTER_CACHE: Dict[str, str] = {}
 class MediaBridge(Protocol):
     """抽象 MoviePilot V3 媒体识别与订阅桥接接口，便于生产运行与本地单元测试解耦。"""
 
@@ -335,6 +339,8 @@ class RankingSyncService:
                     continue
 
                 raw_items = raw_items[: max(1, feed.limit)]
+                if feed.source == "douban":
+                    self._fill_missing_douban_posters(raw_items, timeout=timeout)
                 record.fetched_count = len(raw_items)
 
                 for item in raw_items:
@@ -374,6 +380,37 @@ class RankingSyncService:
             "failed_items": failed_items,
         }
         return summary
+
+    def _fill_missing_douban_posters(self, items: List[RankingItem], timeout: int = 15) -> None:
+        """为没有 poster 的豆瓣条目补取封面，失败时保留原条目继续处理。"""
+        lookup_count = 0
+        for item in items:
+            if lookup_count >= 5:
+                break
+            douban_id = str(item.douban_id or "").strip()
+            if item.poster or not douban_id:
+                continue
+            if douban_id in _DOUBAN_POSTER_CACHE:
+                item.poster = _DOUBAN_POSTER_CACHE[douban_id]
+                continue
+            try:
+                lookup_count += 1
+                response = self.http_get(
+                    f"https://m.douban.com/rexxar/api/v2/subject/{douban_id}",
+                    timeout=min(timeout, 5),
+                )
+                raw = getattr(response, "text", "") or ""
+                data = json.loads(raw) if raw else {}
+                cover = data.get("cover") if isinstance(data, dict) else None
+                poster = ""
+                if isinstance(cover, dict):
+                    poster = str(cover.get("url") or cover.get("normal") or "")
+                poster = poster.strip()
+                _DOUBAN_POSTER_CACHE[douban_id] = poster
+                if poster:
+                    item.poster = poster
+            except Exception:
+                _DOUBAN_POSTER_CACHE.setdefault(douban_id, "")
 
     def _process_single_item(
         self,
