@@ -65,6 +65,10 @@
           <input v-model="form.only_movie" type="checkbox" />
           <span>仅处理电影榜单（关闭剧集、动漫与 BangumiTV）</span>
         </label>
+        <label class="rsc-switch rsc-switch--action">
+          <input v-model="form.run_once_after_save" type="checkbox" />
+          <span><strong>保存后立即运行一次</strong><small>保存配置后立即刷新已启用榜单，不等待定时任务</small></span>
+        </label>
 
         <div class="rsc-field rsc-col-2">
           <label>RSS Worker 基础地址（填写自建域名）</label>
@@ -251,6 +255,7 @@ const form = reactive({
   cron: '0 8 * * *',
   notify: true,
   only_movie: false,
+  run_once_after_save: false,
   auto_subscribe: false,
   default_limit: 10,
   min_rating: '',
@@ -321,7 +326,20 @@ async function loadOverview() {
 }
 
 function handleSave() {
-  emit('save', JSON.parse(JSON.stringify(form)))
+  const runNow = Boolean(form.run_once_after_save)
+  const payload = JSON.parse(JSON.stringify(form))
+  // 这是一次性动作，不把开关状态持久化，避免下次保存再次自动运行。
+  payload.run_once_after_save = false
+  emit('save', payload)
+  if (runNow) {
+    window.setTimeout(async () => {
+      try {
+        await props.api.post('plugin/RankingSubscribe/refresh_all', {})
+      } catch (e) {
+        // 保存动作已经完成，刷新失败由首页运行状态和失败榜单展示。
+      }
+    }, 700)
+  }
 }
 
 onMounted(() => {
@@ -408,7 +426,25 @@ onMounted(() => {
   gap: 8px;
   font-size: 13px;
   cursor: pointer;
+  min-height: 48px;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--rs-border);
+  border-radius: 12px;
+  background: var(--rs-soft);
+  transition: border-color .15s ease, background .15s ease, transform .15s ease;
 }
+.rsc-switch:hover {
+  border-color: color-mix(in srgb, var(--rs-primary) 42%, var(--rs-border));
+  background: color-mix(in srgb, var(--rs-primary) 6%, var(--rs-bg));
+}
+.rsc-switch:has(input:checked) {
+  border-color: color-mix(in srgb, var(--rs-primary) 45%, var(--rs-border));
+  background: color-mix(in srgb, var(--rs-primary) 9%, var(--rs-bg));
+}
+.rsc-switch span { display: flex; flex-direction: column; gap: 3px; line-height: 1.3; }
+.rsc-switch small { color: var(--rs-muted); font-size: 10px; }
+.rsc-switch--action { border-color: color-mix(in srgb, #8b5cf6 34%, var(--rs-border)); }
 
 .rsc-field {
   display: flex;
