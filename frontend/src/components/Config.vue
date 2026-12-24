@@ -313,9 +313,12 @@ onMounted(() => {
 }
 
 .rsc-content {
-  max-height: 60vh;
+  /* 各分类内容量不同，固定可视高度，切换时弹窗不再上下跳动。 */
+  height: clamp(420px, 60vh, 560px);
+  box-sizing: border-box;
   overflow-y: auto;
-  padding-right: 4px;
+  padding: 2px 4px 4px 0;
+  scrollbar-gutter: stable;
 }
 
 .rsc-grid {
@@ -366,24 +369,38 @@ onMounted(() => {
 
 .rsc-check-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-content: start;
 }
 
 .rsc-check-card {
   display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 10px 12px;
-  border-radius: 10px;
+  align-items: center;
+  gap: 10px;
+  min-height: 68px;
+  box-sizing: border-box;
+  padding: 11px 13px;
+  border-radius: 12px;
   border: 1px solid var(--rs-border);
+  background: var(--rs-bg);
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
 
-.rsc-check-card:hover { background: var(--rs-soft); }
-.rsc-check-name { font-size: 13px; font-weight: 700; }
-.rsc-check-desc { font-size: 11px; color: var(--rs-muted); margin-top: 2px; }
+.rsc-check-card:hover, .rsc-check-card:has(input:checked) {
+  border-color: color-mix(in srgb, var(--rs-primary) 55%, var(--rs-border));
+  background: color-mix(in srgb, var(--rs-primary) 7%, var(--rs-bg));
+}
+.rsc-check-card:has(input:checked) {
+  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.08);
+}
+.rsc-check-card input[type='checkbox'], .rsc-switch input[type='checkbox'] {
+  accent-color: var(--rs-primary);
+  flex: 0 0 auto;
+}
+.rsc-check-name { font-size: 13px; font-weight: 700; line-height: 1.35; }
+.rsc-check-desc { font-size: 11px; color: var(--rs-muted); margin-top: 4px; line-height: 1.35; }
 
 .rsc-footer {
   display: flex;
@@ -405,4 +422,14 @@ onMounted(() => {
 .rsc-btn--primary { background: var(--rs-primary); color: #fff; }
 .rsc-btn--ghost { background: transparent; border-color: var(--rs-border); color: var(--rs-fg); }
 .rsc-btn--icon { width: 32px; height: 32px; padding: 0; border-radius: 50%; background: transparent; color: var(--rs-muted); }
+
+@media (max-width: 900px) {
+  .rsc-check-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 560px) {
+  .rsc-root { padding: 14px; }
+  .rsc-check-grid { grid-template-columns: 1fr; }
+  .rsc-content { height: clamp(380px, 58vh, 520px); }
+}
 </style>
