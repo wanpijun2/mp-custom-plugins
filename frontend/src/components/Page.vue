@@ -449,6 +449,7 @@ const detailActive = ref(false)
 let detailOverlay = null
 let detailOverlayStyles = null
 let detailScrollStyles = null
+let detailScrollBlockedClass = false
 const activeSource = ref('all')
 const searchQuery = ref('')
 const loading = ref(false)
@@ -754,6 +755,11 @@ function setDetailOverlayHidden(hidden) {
         bodyOverflow: document.body.style.overflow,
         bodyPaddingRight: document.body.style.paddingRight,
       }
+      // Vuetify 用这个 class 和 CSS 把 body 固定住。仅改 inline overflow 不会解除锁定。
+      detailScrollBlockedClass = document.documentElement.classList.contains('v-overlay-scroll-blocked')
+      if (detailScrollBlockedClass) {
+        document.documentElement.classList.remove('v-overlay-scroll-blocked')
+      }
     }
     // MoviePilot 的弹窗会锁定 body 滚动，进入媒体详情时需要释放这个锁。
     document.documentElement.style.overflow = 'auto'
@@ -769,6 +775,10 @@ function setDetailOverlayHidden(hidden) {
       document.documentElement.style.overflow = detailScrollStyles.htmlOverflow
       document.body.style.overflow = detailScrollStyles.bodyOverflow
       document.body.style.paddingRight = detailScrollStyles.bodyPaddingRight
+      if (detailScrollBlockedClass) {
+        document.documentElement.classList.add('v-overlay-scroll-blocked')
+      }
+      detailScrollBlockedClass = false
       detailScrollStyles = null
     }
   }
