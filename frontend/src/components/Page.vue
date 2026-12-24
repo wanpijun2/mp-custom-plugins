@@ -279,6 +279,15 @@
                     <!-- 右上角评分 -->
                     <span v-if="itemScore(item)" class="rs-score">★ {{ itemScore(item) }}</span>
 
+                    <!-- 已订阅 / 已存在标记 -->
+                    <span
+                      v-if="item.status === 'subscribed' || item.status === 'exists'"
+                      class="rs-check-badge"
+                      :title="item.status === 'subscribed' ? '已订阅' : '已存在于订阅列表'"
+                    >
+                      ✓
+                    </span>
+
                     <!-- 左下角状态 -->
                     <div class="rs-badges">
                       <span
@@ -1411,6 +1420,26 @@ onBeforeUnmount(() => {
   background: rgba(15, 23, 42, 0.72);
   color: #ffd54f;
   backdrop-filter: blur(4px);
+}
+
+.rs-check-badge {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  border-radius: 50%;
+  background: #10b981;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1;
+  box-shadow: 0 2px 8px rgba(6, 95, 70, 0.35);
 }
 
 .rs-badges {
