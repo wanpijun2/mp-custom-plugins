@@ -398,9 +398,9 @@ class TestRankingSubscribe(unittest.TestCase):
         self.assertIn("失败项目", ntext)
 
         page = build_page("RankingSubscribe", feeds, fake_summary, history, [])
-        self.assertEqual(len(page), 4)
+        self.assertEqual(len(page), 3)
         # 确认首页包含三个可折叠区域（电影、剧集/动漫/综艺、BangumiTV）
-        panels = page[2]["content"]
+        panels = page[1]["content"]
         self.assertEqual(len(panels), 3)
 
     def test_07_plugin_lifecycle_cron_and_api(self):
@@ -417,13 +417,15 @@ class TestRankingSubscribe(unittest.TestCase):
         api_paths = {a["path"] for a in apis}
         for expected in ("/refresh_all", "/refresh_section", "/refresh_feed", "/retry_failed", "/confirm_pending", "/dismiss_pending", "/clear_history"):
             self.assertIn(expected, api_paths)
+        for api in apis:
+            self.assertEqual(api.get("auth"), "bear")
 
         form, defaults = plugin.get_form()
         self.assertTrue(len(form) > 0)
         self.assertEqual(defaults["cron"], "0 8 * * *")
 
         page = plugin.get_page()
-        self.assertEqual(len(page), 4)
+        self.assertEqual(len(page), 3)
 
 
 if __name__ == "__main__":

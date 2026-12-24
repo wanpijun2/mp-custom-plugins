@@ -192,8 +192,8 @@ class RankingSubscribe(_PluginBase):
 
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
-    plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/tmdb.png"
-    plugin_version = "3.0.0"
+    plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png"
+    plugin_version = "3.0.1"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -225,6 +225,9 @@ class RankingSubscribe(_PluginBase):
             self._schedule_enabled = bool(merged.get("schedule_enabled", True))
             self._cron = str(merged.get("cron") or DEFAULT_CRON).strip()
             self._notify = bool(merged.get("notify", True))
+            # 首次启用且尚无刷新缓存时，后台自动拉取一次以便仪表盘直接展示海报
+            if self._enabled and not self.get_data(self._DATA_KEY_LATEST):
+                threading.Thread(target=self.run_scheduled_sync, daemon=True).start()
         except Exception as exc:
             logger.error(f"[榜单订阅助手] 初始化配置失败（已安全降级禁用）：{sanitize_log_text(str(exc))}")
             self._enabled = False
@@ -242,6 +245,7 @@ class RankingSubscribe(_PluginBase):
                 "path": "/refresh_all",
                 "endpoint": self.api_refresh_all,
                 "methods": ["POST"],
+                "auth": "bear",
                 "summary": "一键刷新全部已启用榜单",
                 "description": "管理员触发刷新全部电影、剧集与 BangumiTV 榜单",
             },
@@ -249,6 +253,7 @@ class RankingSubscribe(_PluginBase):
                 "path": "/refresh_section",
                 "endpoint": self.api_refresh_section,
                 "methods": ["POST"],
+                "auth": "bear",
                 "summary": "刷新指定分区榜单",
                 "description": "按 section（movie/tv/bangumi）刷新对应区域",
             },
@@ -256,6 +261,7 @@ class RankingSubscribe(_PluginBase):
                 "path": "/refresh_feed",
                 "endpoint": self.api_refresh_feed,
                 "methods": ["POST"],
+                "auth": "bear",
                 "summary": "刷新单个榜单",
                 "description": "按 feed_id 立即刷新单个榜单",
             },
@@ -263,6 +269,7 @@ class RankingSubscribe(_PluginBase):
                 "path": "/retry_failed",
                 "endpoint": self.api_retry_failed,
                 "methods": ["POST"],
+                "auth": "bear",
                 "summary": "重试最近一次失败项",
                 "description": "对最近刷新中失败的榜单或条目重新执行识别与订阅",
             },
@@ -270,6 +277,7 @@ class RankingSubscribe(_PluginBase):
                 "path": "/confirm_pending",
                 "endpoint": self.api_confirm_pending,
                 "methods": ["POST"],
+                "auth": "bear",
                 "summary": "手动确认 Bangumi 待确认项并订阅",
                 "description": "根据 primary_key 确认并创建订阅",
             },
@@ -277,6 +285,7 @@ class RankingSubscribe(_PluginBase):
                 "path": "/dismiss_pending",
                 "endpoint": self.api_dismiss_pending,
                 "methods": ["POST"],
+                "auth": "bear",
                 "summary": "忽略待确认项",
                 "description": "从待确认列表中移除指定条目",
             },
@@ -284,6 +293,7 @@ class RankingSubscribe(_PluginBase):
                 "path": "/clear_history",
                 "endpoint": self.api_clear_history,
                 "methods": ["POST"],
+                "auth": "bear",
                 "summary": "清空刷新记录",
                 "description": "清空插件保存的历史刷新记录",
             },
