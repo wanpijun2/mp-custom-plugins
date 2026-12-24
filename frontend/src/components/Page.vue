@@ -159,11 +159,11 @@
               </div>
               <div class="rs-feed-ops">
                 <button
-                  v-if="feed.filteredItems.length > 5"
+                  v-if="feed.filteredItems.length > 6"
                   class="rs-link-btn"
                   @click="toggleExpand(feed.id)"
                 >
-                  {{ expandedFeeds[feed.id] ? '收起横滑' : `展开全部 (${feed.filteredItems.length})` }}
+                  {{ expandedFeeds[feed.id] ? '收起' : `查看全部 (${feed.filteredItems.length})` }}
                 </button>
                 <button
                   class="rs-link-btn"
@@ -199,7 +199,7 @@
                 :class="expandedFeeds[feed.id] ? 'rs-grid' : 'rs-rail'"
               >
                 <div
-                  v-for="(item, idx) in feed.filteredItems"
+                  v-for="(item, idx) in (expandedFeeds[feed.id] ? feed.filteredItems : feed.filteredItems.slice(0, 6))"
                   :key="item.primary_key || `${feed.id}-${idx}`"
                   class="rs-card"
                 >
@@ -932,14 +932,16 @@ onBeforeUnmount(() => {
 
 /* 分区 */
 .rs-section {
-  margin-bottom: 26px;
+  margin-bottom: 18px;
+  padding: 14px 16px 8px;
+  border: 1px solid var(--rs-border);
+  border-radius: 16px;
+  background: var(--rs-soft);
 }
 
 .rs-section--bangumi {
-  padding: 14px 16px 6px;
-  border-radius: 14px;
   background: rgba(126, 87, 194, 0.055);
-  border: 1px solid rgba(126, 87, 194, 0.16);
+  border-color: rgba(126, 87, 194, 0.18);
 }
 
 .rs-section-head {
@@ -981,8 +983,12 @@ onBeforeUnmount(() => {
 
 /* 单榜行 */
 .rs-feed {
-  margin-bottom: 20px;
+  margin-bottom: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rs-border);
 }
+
+.rs-feed:first-of-type { border-top: 0; padding-top: 0; }
 
 .rs-feed-head {
   display: flex;
@@ -1060,28 +1066,22 @@ onBeforeUnmount(() => {
 }
 
 .rs-rail {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 14px;
-  overflow-x: auto;
-  scroll-behavior: smooth;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 18px 16px;
+  overflow: visible;
   padding: 4px 2px 8px;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-
-.rs-rail::-webkit-scrollbar {
-  display: none;
 }
 
 .rs-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
-  gap: 16px 14px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 18px 16px;
   padding: 4px 0 8px;
 }
 
 .rs-scroll-btn {
+  display: none;
   position: absolute;
   top: 90px;
   z-index: 4;
@@ -1116,15 +1116,9 @@ onBeforeUnmount(() => {
 
 /* 海报卡片 */
 .rs-card {
-  width: 148px;
-  min-width: 148px;
-  flex: 0 0 auto;
-  transition: transform 0.22s ease;
-}
-
-.rs-grid .rs-card {
   width: 100%;
   min-width: 0;
+  transition: transform 0.22s ease;
 }
 
 .rs-card:hover {
@@ -1332,5 +1326,22 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: var(--rs-muted);
   font-weight: 600;
+}
+
+@media (max-width: 1180px) {
+  .rs-rail, .rs-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+
+@media (max-width: 900px) {
+  .rs-rail, .rs-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 12px; }
+  .rs-section { padding: 12px 12px 6px; }
+}
+
+@media (max-width: 620px) {
+  .rs-rail, .rs-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 10px; }
+  .rs-header-actions { width: 100%; }
+  .rs-header-actions .rs-btn--primary { flex: 1; }
+  .rs-tabs { width: 100%; overflow-x: auto; flex-wrap: nowrap; }
+  .rs-tab { white-space: nowrap; }
 }
 </style>

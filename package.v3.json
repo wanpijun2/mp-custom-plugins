@@ -3,13 +3,14 @@
     "name": "榜单订阅助手",
     "description": "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影、剧集、动漫与综艺跨榜去重与自动订阅。",
     "labels": "订阅,榜单,TMDB,豆瓣,Bangumi",
-    "version": "3.1.0",
+    "version": "3.1.1",
     "icon": "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png",
     "author": "wanpijun2",
     "level": 1,
     "v3": true,
     "system_version": ">=3.0.0",
     "history": {
+      "v3.1.1": "优化首页仪表盘为六列海报网格，默认只显示前六项，增加榜单面板层次和移动端响应式布局。",
       "v3.1.0": "全面升级为 MoviePilot V3 独立 Vue 3 联邦前端 + 左侧「发现」导航栏全页入口：支持真正的顶部标签页切换、实时搜索与来源筛选、无滚动条毛玻璃横滑/网格切换、海报悬停一键订阅与直达详情、后台刷新自动轮询无感更新。",
       "v3.0.8": "方案 A 视觉精修：极简无花哨顶部状态栏、140x210 Emby 风横滑海报（右上毛玻璃评分角标 + 左下悬浮状态角标 + 极简两行信息）、三大分区色彩区分（BangumiTV 独立紫色视觉）。",
       "v3.0.7": "补齐 MoviePilot V3 前端标准响应信封字段 data，彻底消除点击刷新按钮弹出“服务器返回了无效响应”提示。",
@@ -23,3 +24,5 @@
     }
   }
 }
+
+
