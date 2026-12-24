@@ -20,12 +20,18 @@ from .presets import (
 )
 
 STATUS_META: Dict[str, Tuple[str, str]] = {
-    "subscribed": ("新增订阅", "success"),
+    "subscribed": ("已订阅", "success"),
     "exists": ("已存在", "info"),
     "skipped": ("仅展示", "secondary"),
     "filtered": ("已过滤", "warning"),
-    "pending_confirm": ("待确认", "purple"),
-    "failed": ("失败", "error"),
+    "pending_confirm": ("待确认", "deep-purple"),
+    "failed": ("识别失败", "error"),
+}
+
+SECTION_ACCENT: Dict[str, Tuple[str, str]] = {
+    SECTION_MOVIE: ("#1976D2", "primary"),
+    SECTION_TV: ("#00897B", "teal"),
+    SECTION_BANGUMI: ("#7E57C2", "deep-purple"),
 }
 
 SOURCE_LABELS: Dict[str, str] = {
@@ -70,28 +76,38 @@ def _resolve_poster_url(poster: str) -> str:
 
 
 def _build_item_card(item: Dict[str, Any], rank_idx: int = 0) -> Dict[str, Any]:
-    """Emby / MoviePilot 发现页风格的紧凑横滑海报卡片（宽 126px，圆角浮雕海报 + 极简底部信息）。"""
+    """Emby / Infuse 风格横滑海报卡片（140x210 圆角海报 + 右上评分角标 + 左下状态角标 + 极简底部两行）。"""
     status = item.get("status") or "pending"
     status_text, status_color = STATUS_META.get(status, ("未知", "secondary"))
     title = item.get("title") or "未知标题"
     year = item.get("year") or ""
     poster = _resolve_poster_url(item.get("poster") or "")
 
-    # 评分展示：TMDB / 豆瓣 / Bangumi 分开标明
-    score_str = ""
+    # 评分与来源标识（严格区分 TMDB / 豆瓣 / Bangumi）
+    score_badge = ""
+    source_tag = SOURCE_LABELS.get(item.get("source") or "", "")
     if item.get("tmdb_rating"):
-        score_str = f"★ {float(item['tmdb_rating']):.1f}"
+        score_badge = f"★ {float(item['tmdb_rating']):.1f}"
+        source_tag = "TMDB"
     elif item.get("douban_rating"):
-        score_str = f"豆 {float(item['douban_rating']):.1f}"
+        score_badge = f"★ {float(item['douban_rating']):.1f}"
+        source_tag = "豆瓣"
     elif item.get("bangumi_rating"):
-        score_str = f"BGM {float(item['bangumi_rating']):.1f}"
+        score_badge = f"★ {float(item['bangumi_rating']):.1f}"
+        source_tag = "BGM"
     elif item.get("rating"):
-        score_str = f"★ {float(item['rating']):.1f}"
+        score_badge = f"★ {float(item['rating']):.1f}"
 
-    meta_parts = [p for p in (score_str, str(year) if year else "") if p]
+    meta_parts: List[str] = []
+    if score_badge:
+        meta_parts.append(score_badge)
+    if year:
+        meta_parts.append(str(year))
     if item.get("media_type") == "tv" and item.get("season"):
         meta_parts.append(f"S{int(item['season']):02d}")
-    meta_line = " · ".join(meta_parts) if meta_parts else "暂无评分"
+    elif source_tag:
+        meta_parts.append(source_tag)
+    meta_line = " · ".join(meta_parts) if meta_parts else (source_tag or "暂无评分")
 
     # 组装 MoviePilot 内部媒体详情页 Hash 路由（#/media?mediaid=...），兼容已有缓存
     href = item.get("mp_detail_path") or ""
@@ -114,51 +130,62 @@ def _build_item_card(item: Dict[str, Any], rank_idx: int = 0) -> Dict[str, Any]:
         "variant": "flat",
         "color": "transparent",
         "class": "pa-0 mr-3",
-        "style": "width: 126px; min-width: 126px; max-width: 126px; flex: 0 0 auto; cursor: pointer;",
+        "style": "width: 140px; min-width: 140px; max-width: 140px; flex: 0 0 auto; cursor: pointer;",
     }
     if href:
         card_props["href"] = href
         if href.startswith("http"):
             card_props["target"] = "_blank"
 
-    # 海报图（2:3 紧凑比例，圆角阴影）
+    # 海报主体（140x210，2:3 经典电影比例）
+    poster_layers: List[Dict[str, Any]] = []
     if poster:
-        poster_inner: Dict[str, Any] = {
-            "component": "VImg",
-            "props": {
-                "src": poster,
-                "width": 126,
-                "height": 189,
-                "cover": True,
-                "class": "bg-grey-darken-4",
-                "referrerpolicy": "no-referrer",
-            },
-        }
+        poster_layers.append(
+            {
+                "component": "VImg",
+                "props": {
+                    "src": poster,
+                    "width": 140,
+                    "height": 210,
+                    "cover": True,
+                    "class": "bg-grey-darken-4",
+                    "referrerpolicy": "no-referrer",
+                },
+            }
+        )
     else:
-        poster_inner = {
-            "component": "div",
-            "props": {
-                "class": "d-flex align-center justify-center bg-grey-darken-3 text-caption text-medium-emphasis pa-2 text-center",
-                "style": "width: 126px; height: 189px;",
-            },
-            "text": title[:16],
-        }
+        poster_layers.append(
+            {
+                "component": "div",
+                "props": {
+                    "class": "d-flex align-center justify-center bg-grey-darken-3 text-caption text-medium-emphasis pa-2 text-center",
+                    "style": "width: 140px; height: 210px;",
+                },
+                "text": title[:18],
+            }
+        )
 
-    poster_wrap: Dict[str, Any] = {
-        "component": "VCard",
-        "props": {
-            "rounded": "lg",
-            "elevation": 3,
-            "class": "overflow-hidden",
-            "style": "width: 126px; height: 189px; position: relative;",
-        },
-        "content": [poster_inner],
-    }
+    # 右上角半透明评分悬浮角标
+    if score_badge:
+        poster_layers.append(
+            {
+                "component": "div",
+                "props": {
+                    "style": (
+                        "position: absolute; top: 6px; right: 6px; z-index: 2; "
+                        "background: rgba(15, 23, 42, 0.72); color: #FFD54F; "
+                        "font-size: 11px; font-weight: 700; padding: 1px 6px; "
+                        "border-radius: 6px; line-height: 1.4; backdrop-filter: blur(4px);"
+                    ),
+                },
+                "text": score_badge,
+            }
+        )
 
-    # 状态小标签：仅在「新增订阅 / 已存在 / 待确认 / 失败」或「多榜」时高亮，避免满屏重复灰标签
-    badge_chips: List[Dict[str, Any]] = []
+    # 左下角状态悬浮角标（已订阅 / 已存在 / 待确认 / 识别失败 / 多榜）
+    bottom_badges: List[Dict[str, Any]] = []
     if status in ("subscribed", "exists", "pending_confirm", "failed"):
-        badge_chips.append(
+        bottom_badges.append(
             {
                 "component": "VChip",
                 "props": {
@@ -166,31 +193,59 @@ def _build_item_card(item: Dict[str, Any], rank_idx: int = 0) -> Dict[str, Any]:
                     "color": status_color,
                     "variant": "flat",
                     "density": "compact",
-                    "class": "mr-1",
+                    "class": "mr-1 font-weight-bold",
                 },
                 "text": status_text,
             }
         )
     if len(item.get("source_feeds") or []) > 1:
-        badge_chips.append(
+        bottom_badges.append(
             {
                 "component": "VChip",
                 "props": {
                     "size": "x-small",
-                    "color": "teal",
-                    "variant": "tonal",
+                    "color": "teal-darken-1",
+                    "variant": "flat",
                     "density": "compact",
                 },
                 "text": "多榜",
             }
         )
+    if bottom_badges:
+        poster_layers.append(
+            {
+                "component": "div",
+                "props": {
+                    "style": (
+                        "position: absolute; left: 6px; bottom: 6px; right: 6px; "
+                        "z-index: 2; display: flex; flex-wrap: nowrap; align-items: center;"
+                    ),
+                },
+                "content": bottom_badges,
+            }
+        )
+
+    poster_wrap: Dict[str, Any] = {
+        "component": "VCard",
+        "props": {
+            "rounded": "lg",
+            "elevation": 2,
+            "class": "overflow-hidden",
+            "style": "width: 140px; height: 210px; position: relative;",
+        },
+        "content": poster_layers,
+    }
 
     footer_nodes: List[Dict[str, Any]] = [
         {
             "component": "div",
             "props": {
-                "class": "text-body-2 font-weight-bold text-truncate mt-2",
-                "style": "font-size: 13px !important; line-height: 1.3;",
+                "class": "text-body-2 font-weight-bold mt-2",
+                "style": (
+                    "font-size: 13px !important; line-height: 1.3; "
+                    "display: -webkit-box; -webkit-line-clamp: 2; "
+                    "-webkit-box-orient: vertical; overflow: hidden;"
+                ),
                 "title": title,
             },
             "text": title,
@@ -198,19 +253,10 @@ def _build_item_card(item: Dict[str, Any], rank_idx: int = 0) -> Dict[str, Any]:
         {
             "component": "div",
             "props": {
-                "class": "d-flex align-center justify-space-between mt-1",
+                "class": "text-caption text-medium-emphasis text-truncate mt-1",
+                "style": "font-size: 11px !important;",
             },
-            "content": [
-                {
-                    "component": "span",
-                    "props": {
-                        "class": "text-caption text-amber-darken-2 text-truncate",
-                        "style": "font-size: 11px !important;",
-                    },
-                    "text": meta_line,
-                },
-                *(badge_chips[:1]),
-            ],
+            "text": meta_line,
         },
     ]
 
@@ -373,16 +419,54 @@ def _build_section_panel(
     if extra_blocks:
         body.extend(extra_blocks)
 
+    accent_hex, accent_color = SECTION_ACCENT.get(section_key, ("#1976D2", "primary"))
+    is_bgm = section_key == SECTION_BANGUMI
+
+    title_content: List[Dict[str, Any]] = [
+        {
+            "component": "span",
+            "props": {
+                "style": (
+                    f"display: inline-block; width: 4px; height: 16px; "
+                    f"border-radius: 2px; background: {accent_hex}; margin-right: 10px;"
+                ),
+            },
+        },
+        {
+            "component": "span",
+            "props": {
+                "class": "text-subtitle-1 font-weight-bold",
+                "style": f"color: {accent_hex};" if is_bgm else "",
+            },
+            "text": title,
+        },
+        {
+            "component": "VChip",
+            "props": {
+                "size": "x-small",
+                "color": accent_color,
+                "variant": "tonal",
+                "density": "compact",
+                "class": "ml-2",
+            },
+            "text": f"{len(enabled_feeds)} 个榜单",
+        },
+    ]
+
     return {
         "component": "VExpansionPanel",
         "content": [
             {
                 "component": "VExpansionPanelTitle",
-                "props": {"class": "font-weight-bold"},
-                "text": f"{title}（{len(enabled_feeds)}）",
+                "props": {
+                    "class": "py-2",
+                    "style": "background: rgba(126, 87, 194, 0.06);" if is_bgm else "",
+                },
+                "content": title_content,
             },
             {
                 "component": "VExpansionPanelText",
+                "props": {"class": "pt-2 pb-1"},
                 "content": body,
             },
         ],
@@ -411,10 +495,25 @@ def build_page(
     fail_cnt = (latest_summary or {}).get("failed_count", 0)
     pending_cnt = len(pending_confirm or [])
 
-    # 顶部合并概览与操作栏（精简紧凑，突出海报主体）
+    # 顶部极简状态栏（克制配色 + 最近一次刷新结果摘要 + 精简操作按钮）
+    summary_parts = [
+        f"最近刷新：{last_time}",
+        f"已启用 {len(enabled_feeds)} 榜",
+        f"新增 {sub_cnt}",
+        f"已存在 {skip_cnt}",
+    ]
+    if pending_cnt:
+        summary_parts.append(f"待确认 {pending_cnt}")
+    if fail_cnt:
+        summary_parts.append(f"失败 {fail_cnt}")
+
     header_card = {
         "component": "VCard",
-        "props": {"variant": "tonal", "color": "primary", "rounded": "lg", "class": "mb-4 pa-3"},
+        "props": {
+            "variant": "outlined",
+            "rounded": "lg",
+            "class": "mb-3 px-4 py-2",
+        },
         "content": [
             {
                 "component": "div",
@@ -422,14 +521,13 @@ def build_page(
                 "content": [
                     {
                         "component": "div",
-                        "props": {"class": "d-flex flex-wrap align-center"},
+                        "props": {"class": "d-flex flex-wrap align-center text-body-2"},
                         "content": [
-                            _stat_pill("已启用榜单", len(enabled_feeds), "primary"),
-                            _stat_pill("最近刷新", last_time, "info"),
-                            _stat_pill("新增订阅", sub_cnt, "success"),
-                            _stat_pill("已存在/跳过", skip_cnt, "secondary"),
-                            _stat_pill("待确认", pending_cnt, "purple"),
-                            _stat_pill("失败", fail_cnt, "error" if fail_cnt else "grey"),
+                            {
+                                "component": "span",
+                                "props": {"class": "text-medium-emphasis"},
+                                "text": "  ·  ".join(summary_parts),
+                            }
                         ],
                     },
                     {
@@ -442,10 +540,10 @@ def build_page(
                                     "color": "primary",
                                     "variant": "flat",
                                     "size": "small",
-                                    "rounded": "pill",
-                                    "class": "mr-2",
+                                    "rounded": "lg",
+                                    "class": "mr-1",
                                 },
-                                "text": "一键刷新全部",
+                                "text": "全部刷新",
                                 "events": {
                                     "click": {
                                         "api": f"plugin/{plugin_id}/refresh_all",
@@ -456,11 +554,10 @@ def build_page(
                             {
                                 "component": "VBtn",
                                 "props": {
-                                    "color": "warning",
-                                    "variant": "tonal",
+                                    "color": "warning" if fail_cnt else "default",
+                                    "variant": "text",
                                     "size": "small",
-                                    "rounded": "pill",
-                                    "class": "mr-2",
+                                    "class": "mr-1",
                                 },
                                 "text": "重试失败",
                                 "events": {
@@ -473,10 +570,9 @@ def build_page(
                             {
                                 "component": "VBtn",
                                 "props": {
-                                    "color": "error",
+                                    "color": "default",
                                     "variant": "text",
                                     "size": "small",
-                                    "rounded": "pill",
                                 },
                                 "text": "清空记录",
                                 "events": {
