@@ -3,9 +3,11 @@
 支持 TMDB RSS、豆瓣 RSS（含混合榜）及 BangumiTV 官方 API 的电影/剧集/动漫/综艺自动订阅。
 """
 
+import json
 import threading
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from apscheduler.triggers.cron import CronTrigger
@@ -40,7 +42,22 @@ from .service import (
     build_effective_feeds,
     format_summary_notification,
 )
-from .ui import _resolve_poster_url, build_form, build_page
+from .ui import _resolve_poster_url, build_form
+
+
+def _resolve_federation_assets_path() -> str:
+    """读取构建生成的 dist/federation.json，返回带内容哈希的联邦资源目录以彻底避免浏览器/宿主旧缓存。"""
+    plugin_dir = Path(__file__).resolve().parent
+    manifest_file = plugin_dir / "dist" / "federation.json"
+    if manifest_file.is_file():
+        try:
+            data = json.loads(manifest_file.read_text(encoding="utf-8"))
+            rel_path = str(data.get("path") or "").strip().strip("/")
+            if rel_path and (plugin_dir / rel_path / "remoteEntry.js").is_file():
+                return rel_path
+        except Exception:
+            pass
+    return "dist/assets"
 
 
 class _MoviePilotV3Bridge:
@@ -236,8 +253,8 @@ class RankingSubscribe(_PluginBase):
 
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
-    plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png"
-    plugin_version = "3.3.22"
+    plugin_icon = "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe.svg"
+    plugin_version = "3.4.0"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -283,8 +300,8 @@ class RankingSubscribe(_PluginBase):
 
     @staticmethod
     def get_render_mode() -> Tuple[str, str]:
-        """启用 MoviePilot V3 原生 Vue 3 联邦前端渲染。"""
-        return "vue", "dist/assets"
+        """启用 MoviePilot V3 原生 Vue 3 联邦前端渲染（带内容哈希路径防缓存）。"""
+        return "vue", _resolve_federation_assets_path()
 
     def get_sidebar_nav(self) -> List[Dict[str, Any]]:
         """在主界面左侧「发现」导航栏提供全页入口。"""
@@ -698,6 +715,19 @@ class RankingSubscribe(_PluginBase):
             return
 
         if changed:
+            # 校准后同步重算各榜和顶部概览统计，避免卡片标签与统计数字不一致
+            total_exists = 0
+            total_sub = 0
+            for feed in feeds_data:
+                items = feed.get("items") or []
+                f_exists = sum(1 for it in items if it.get("status") == "exists")
+                f_sub = sum(1 for it in items if it.get("status") == "subscribed")
+                feed["exists_count"] = f_exists
+                feed["subscribed_count"] = f_sub
+                total_exists += f_exists
+                total_sub += f_sub
+            latest["exists_count"] = total_exists
+            latest["subscribed_count"] = total_sub
             try:
                 self.save_data(self._DATA_KEY_LATEST, latest)
             except Exception as exc:

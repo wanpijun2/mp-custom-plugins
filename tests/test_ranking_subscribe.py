@@ -78,7 +78,7 @@ from rankingsubscribe.service import (  # noqa: E402
     build_effective_feeds,
     format_summary_notification,
 )
-from rankingsubscribe.ui import build_form, build_page  # noqa: E402
+from rankingsubscribe.ui import build_form, get_default_config  # noqa: E402
 
 
 class FakeResponse:
@@ -397,11 +397,10 @@ class TestRankingSubscribe(unittest.TestCase):
         self.assertIn("本次新增订阅：3 部", ntext)
         self.assertIn("失败项目", ntext)
 
-        page = build_page("RankingSubscribe", feeds, fake_summary, history, [])
-        self.assertEqual(len(page), 3)
-        # 确认首页包含三个可折叠区域（电影、剧集/动漫/综艺、BangumiTV）
-        panels = page[1]["content"]
-        self.assertEqual(len(panels), 3)
+        cfg_defaults = get_default_config()
+        self.assertIn("worker_base_url", cfg_defaults)
+        self.assertIn("worker_rss_token", cfg_defaults)
+        self.assertFalse(cfg_defaults["auto_subscribe"])
 
     def test_07_plugin_lifecycle_cron_and_api(self):
         plugin = RankingSubscribe()
@@ -431,7 +430,9 @@ class TestRankingSubscribe(unittest.TestCase):
         for api in apis:
             self.assertEqual(api.get("auth"), "bear")
 
-        self.assertEqual(plugin.get_render_mode(), ("vue", "dist/assets"))
+        mode, assets_path = plugin.get_render_mode()
+        self.assertEqual(mode, "vue")
+        self.assertTrue(assets_path.startswith("dist/assets/r"), f"expected hashed path, got {assets_path}")
         nav = plugin.get_sidebar_nav()
         self.assertEqual(len(nav), 1)
         self.assertEqual(nav[0]["section"], "discovery")
@@ -451,6 +452,73 @@ class TestRankingSubscribe(unittest.TestCase):
         self.assertNotIn("secret_tok_99", mask_url(built))
 
         self.assertIsNone(plugin.get_page())
+
+    def test_08_manifest_consistency_and_hashed_federation(self):
+        import json as _json
+        repo_root = Path(__file__).resolve().parent.parent
+        manifest_path = repo_root / "package.v3.json"
+        doc = _json.loads(manifest_path.read_text(encoding="utf-8"))
+        meta = doc["RankingSubscribe"]
+        self.assertEqual(meta["version"], RankingSubscribe.plugin_version)
+        self.assertEqual(meta["icon"], RankingSubscribe.plugin_icon)
+        self.assertEqual(meta["system_version"], ">=3.0.0")
+        self.assertTrue(meta["v3"])
+
+        mode, rel_path = RankingSubscribe.get_render_mode()
+        self.assertEqual(mode, "vue")
+        remote_entry = repo_root / "plugins.v3" / "rankingsubscribe" / rel_path / "remoteEntry.js"
+        self.assertTrue(remote_entry.is_file(), f"missing {remote_entry}")
+        # 确认已剔除 240KB 冗余 Vuetify 样式，精简后体积远小于 80KB
+        self.assertLess(remote_entry.stat().st_size, 80_000)
+        entry_text = remote_entry.read_text(encoding="utf-8")
+        self.assertNotIn(".bg-red-lighten-5", entry_text)
+
+    def test_09_separate_library_vs_subscribe_status(self):
+        class SplitBridge(FakeMediaBridge):
+            def recognize(self, item):
+                return {
+                    "tmdb_id": item.tmdb_id,
+                    "title": item.title,
+                    "year": item.year or "2026",
+                    "media_type": item.media_type,
+                    "confident": True,
+                }
+
+            def media_library_exists(self, recognized):
+                return recognized.get("tmdb_id") == "111"
+
+            def subscribe_exists(self, recognized, item):
+                return recognized.get("tmdb_id") == "222"
+
+        bridge = SplitBridge()
+        service = RankingSyncService(
+            config={"worker_base_url": "https://demo.workers.dev", "auto_subscribe": True},
+            bridge=bridge,
+            http_get=lambda url, timeout=15: FakeResponse(
+                200,
+                """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Test</title>
+<item><title>已入库电影 (2026)</title><link>https://www.themoviedb.org/movie/111</link><guid>tmdb-movie-111</guid><description>TMDB 8.0</description></item>
+<item><title>仅订阅电影 (2026)</title><link>https://www.themoviedb.org/movie/222</link><guid>tmdb-movie-222</guid><description>TMDB 7.9</description></item>
+</channel></rss>""",
+            ),
+            http_request=lambda *a, **kw: FakeResponse(200, json_data={}),
+        )
+        feed = FeedConfig(
+            id="t1",
+            name="测试电影",
+            section="movie",
+            source="tmdb",
+            media_type="movie",
+            url="https://demo.workers.dev/movie?limit=5",
+            enabled=True,
+            subscribe=True,
+        )
+        summary = service.run_feeds([feed])
+        items = {it["title"]: it for it in summary["feeds"][0]["items"]}
+        self.assertEqual(items["已入库电影"]["status"], "exists")
+        self.assertEqual(items["仅订阅电影"]["status"], "subscribed")
+        self.assertEqual(bridge.created, [])
 
 
 if __name__ == "__main__":
