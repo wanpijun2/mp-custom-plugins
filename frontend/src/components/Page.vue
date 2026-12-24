@@ -427,15 +427,14 @@
               class="rs-history-item"
               @click="openDetail(item)"
             >
-              <img v-if="item.poster_url" class="rs-history-poster" :src="item.poster_url" :alt="item.title" loading="lazy" />
-              <div v-else class="rs-history-poster rs-history-poster--empty">暂无海报</div>
-              <div class="rs-history-info">
-                <strong>{{ item.title }}</strong>
-                <span>{{ item.year || '年份未知' }} · {{ item.feed_name || '榜单订阅' }}</span>
-                <small>{{ item.subscribed_at || '订阅时间未知' }}</small>
+              <div class="rs-history-poster-wrap">
+                <img v-if="item.poster_url" class="rs-history-poster" :src="item.poster_url" :alt="item.title" loading="lazy" />
+                <div v-else class="rs-history-poster rs-history-poster--empty">暂无海报</div>
+                <span class="rs-history-status">已订阅</span>
               </div>
-              <span class="rs-history-status">订阅成功</span>
-              <span class="rs-history-arrow">→</span>
+              <strong class="rs-history-title">{{ item.title }}</strong>
+              <span class="rs-history-meta">{{ item.year || '年份未知' }} · {{ item.feed_name || '榜单订阅' }}</span>
+              <span class="rs-history-time">{{ compactDate(item.subscribed_at) }}</span>
             </button>
           </div>
         </div>
@@ -447,7 +446,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
-const BUILD_VERSION = '3.3.16'
+const BUILD_VERSION = '3.3.17'
 const darkTheme = ref(false)
 let themeObserver
 
@@ -1638,23 +1637,27 @@ onBeforeUnmount(() => {
   color: var(--rs-muted);
   font-weight: 600;
 }
-.rs-history-list { display: flex; flex-direction: column; gap: 7px; }
-.rs-history-item { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px 10px; border: 1px solid transparent; border-radius: 10px; background: var(--rs-soft); color: inherit; text-align: left; cursor: pointer; }
+.rs-history-list { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 16px 12px; }
+.rs-history-item { min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: 5px; padding: 0; border: 1px solid transparent; border-radius: 10px; background: var(--rs-soft); color: inherit; text-align: left; cursor: pointer; overflow: hidden; transition: transform .15s ease, border-color .15s ease; }
 .rs-history-item:hover { border-color: var(--rs-primary); background: rgba(124, 104, 238, 0.08); }
-.rs-history-poster { width: 42px; height: 60px; flex: 0 0 42px; border-radius: 6px; object-fit: cover; background: #e5e7eb; }
+.rs-history-item:hover { transform: translateY(-2px); }
+.rs-history-poster-wrap { position: relative; aspect-ratio: 2 / 3; overflow: hidden; background: var(--rs-soft); }
+.rs-history-poster { width: 100%; height: 100%; display: block; object-fit: cover; background: #e5e7eb; }
 .rs-history-poster--empty { display: flex; align-items: center; justify-content: center; color: var(--rs-muted); font-size: 10px; text-align: center; }
-.rs-history-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
-.rs-history-info strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
-.rs-history-info span, .rs-history-info small { color: var(--rs-muted); font-size: 11px; }
-.rs-history-status { padding: 3px 9px; border-radius: 999px; color: #047857; background: rgba(16, 185, 129, 0.12); font-size: 11px; white-space: nowrap; }
-.rs-history-arrow { color: var(--rs-muted); font-size: 20px; }
+.rs-history-status { position: absolute; left: 7px; bottom: 7px; padding: 3px 7px; border-radius: 999px; color: #fff; background: #10b981; font-size: 10px; white-space: nowrap; }
+.rs-history-title, .rs-history-meta, .rs-history-time { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 9px; }
+.rs-history-title { font-size: 12px; }
+.rs-history-meta, .rs-history-time { color: var(--rs-muted); font-size: 10px; }
+.rs-history-time { padding-bottom: 9px; }
 
 @media (max-width: 1180px) {
+  .rs-history-list { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .rs-rail .rs-card { flex-basis: calc((100% - 60px) / 6); }
   .rs-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
 
 @media (max-width: 900px) {
+  .rs-history-list { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .rs-dashboard { grid-template-columns: 1fr; }
   .rs-rail .rs-card { flex-basis: calc((100% - 48px) / 5); }
   .rs-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px 12px; }
@@ -1662,6 +1665,7 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 620px) {
+  .rs-history-list { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 9px; }
   .rs-rail .rs-card { flex-basis: calc((100% - 20px) / 3); }
   .rs-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 10px; }
   .rs-header-actions { width: 100%; }
