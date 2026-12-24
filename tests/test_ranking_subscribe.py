@@ -415,24 +415,42 @@ class TestRankingSubscribe(unittest.TestCase):
 
         apis = plugin.get_api()
         api_paths = {a["path"] for a in apis}
-        for expected in ("/refresh_all", "/refresh_section", "/refresh_feed", "/retry_failed", "/confirm_pending", "/dismiss_pending", "/clear_history"):
+        for expected in (
+            "/state",
+            "/presets",
+            "/subscribe_item",
+            "/refresh_all",
+            "/refresh_section",
+            "/refresh_feed",
+            "/retry_failed",
+            "/confirm_pending",
+            "/dismiss_pending",
+            "/clear_history",
+        ):
             self.assertIn(expected, api_paths)
         for api in apis:
             self.assertEqual(api.get("auth"), "bear")
 
+        self.assertEqual(plugin.get_render_mode(), ("vue", "dist/assets"))
+        nav = plugin.get_sidebar_nav()
+        self.assertEqual(len(nav), 1)
+        self.assertEqual(nav[0]["section"], "discovery")
+
         form, defaults = plugin.get_form()
-        self.assertTrue(len(form) > 0)
+        self.assertIsNone(form)
         self.assertEqual(defaults["cron"], "0 8 * * *")
         self.assertEqual(defaults["worker_rss_token"], "")
+
+        state_resp = plugin.api_state()
+        self.assertTrue(state_resp["success"])
+        self.assertIn("sections", state_resp["data"])
 
         from rankingsubscribe.service import build_worker_url
         built = build_worker_url("https://demo.workers.dev", "/movie?release=global", limit=10, rss_token="secret_tok_99")
         self.assertTrue(built.endswith("token=secret_tok_99"))
         self.assertNotIn("secret_tok_99", mask_url(built))
 
-
-        page = plugin.get_page()
-        self.assertEqual(len(page), 3)
+        self.assertIsNone(plugin.get_page())
 
 
 if __name__ == "__main__":

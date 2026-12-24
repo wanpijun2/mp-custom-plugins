@@ -1,0 +1,1336 @@
+<template>
+  <div class="rs-root" :class="{ 'rs-root--full': appPage }">
+    <!-- 顶部命令栏 -->
+    <header class="rs-header">
+      <div class="rs-header-left">
+        <div class="rs-title-row">
+          <span class="rs-logo-dot" :class="{ 'is-spinning': state.refreshing }"></span>
+          <h2 class="rs-title">榜单订阅助手</h2>
+          <span v-if="state.refreshing" class="rs-live-badge">后台刷新中…</span>
+          <span v-else-if="state.auto_subscribe" class="rs-mode-badge rs-mode-badge--on">自动订阅开</span>
+          <span v-else class="rs-mode-badge">仅展示模式</span>
+        </div>
+        <div class="rs-meta-line">
+          <span>最近刷新：{{ state.last_time || '尚未刷新' }}</span>
+          <span class="rs-sep">·</span>
+          <span>已启用 <b>{{ state.stats.enabled_feeds }}</b> 榜</span>
+          <span class="rs-sep">·</span>
+          <span class="rs-text-ok">新增 <b>{{ state.stats.subscribed_count }}</b></span>
+          <span class="rs-sep">·</span>
+          <span>已存在 <b>{{ state.stats.exists_count }}</b></span>
+          <template v-if="state.stats.pending_count">
+            <span class="rs-sep">·</span>
+            <span class="rs-text-purple">待确认 <b>{{ state.stats.pending_count }}</b></span>
+          </template>
+          <template v-if="state.stats.failed_count">
+            <span class="rs-sep">·</span>
+            <span class="rs-text-err">失败 <b>{{ state.stats.failed_count }}</b></span>
+          </template>
+        </div>
+      </div>
+
+      <div class="rs-header-actions">
+        <button
+          class="rs-btn rs-btn--primary"
+          :disabled="busy || state.refreshing"
+          @click="triggerRefresh('refresh_all')"
+        >
+          {{ state.refreshing ? '刷新中…' : '全部刷新' }}
+        </button>
+        <button
+          v-if="state.stats.failed_count > 0"
+          class="rs-btn rs-btn--warn"
+          :disabled="busy || state.refreshing"
+          @click="triggerRefresh('retry_failed')"
+        >
+          重试失败
+        </button>
+        <button
+          v-if="show_switch && !appPage"
+          class="rs-btn rs-btn--ghost"
+          title="插件设置"
+          @click="emit('switch')"
+        >
+          ⚙ 设置
+        </button>
+        <button
+          v-if="!appPage"
+          class="rs-btn rs-btn--icon"
+          title="关闭"
+          @click="emit('close')"
+        >
+          ✕
+        </button>
+      </div>
+    </header>
+
+    <!-- 标签页 + 搜索筛选栏 -->
+    <div class="rs-nav-bar">
+      <div class="rs-tabs">
+        <button
+          v-for="tab in tabs"
+          :key="tab.key"
+          class="rs-tab"
+          :class="{
+            'is-active': activeTab === tab.key,
+            'is-purple': tab.key === 'bangumi' || tab.key === 'pending',
+          }"
+          @click="activeTab = tab.key"
+        >
+          <span>{{ tab.label }}</span>
+          <span v-if="tab.badge" class="rs-tab-badge">{{ tab.badge }}</span>
+        </button>
+      </div>
+
+      <div v-if="activeTab !== 'history' && activeTab !== 'pending'" class="rs-filters">
+        <div class="rs-source-pills">
+          <button
+            v-for="src in sourceFilters"
+            :key="src.key"
+            class="rs-pill"
+            :class="{ 'is-active': activeSource === src.key }"
+            @click="activeSource = src.key"
+          >
+            {{ src.label }}
+          </button>
+        </div>
+        <div class="rs-search-wrap">
+          <input
+            v-model.trim="searchQuery"
+            type="search"
+            class="rs-search"
+            placeholder="搜索片名 / 年份…"
+          />
+        </div>
+      </div>
+    </div>
+
+    <!-- 提示条 -->
+    <div v-if="toast.text" class="rs-toast" :class="`rs-toast--${toast.type}`">
+      {{ toast.text }}
+    </div>
+
+    <!-- 主内容区 -->
+    <div v-if="loading && !loadedOnce" class="rs-loading">
+      <div class="rs-spinner"></div>
+      <span>正在加载榜单数据…</span>
+    </div>
+
+    <div v-else class="rs-body">
+      <!-- 未配置 Worker 提示 -->
+      <div v-if="!state.worker_configured && activeTab !== 'bangumi' && activeTab !== 'history'" class="rs-banner">
+        <span>尚未配置 RSS Worker 域名，TMDB / 豆瓣榜单将无法抓取。</span>
+        <button v-if="show_switch && !appPage" class="rs-btn rs-btn--sm rs-btn--primary" @click="emit('switch')">
+          前往设置
+        </button>
+      </div>
+
+      <!-- 1. 榜单视图（总览 / 电影 / 剧集与动漫 / BangumiTV） -->
+      <template v-if="['overview', 'movie', 'tv', 'bangumi'].includes(activeTab)">
+        <div v-for="sec in visibleSections" :key="sec.key" class="rs-section" :class="`rs-section--${sec.key}`">
+          <div class="rs-section-head">
+            <div class="rs-section-title-wrap">
+              <span class="rs-accent-bar" :class="`rs-accent--${sec.key}`"></span>
+              <h3 class="rs-section-title">{{ sec.title }}</h3>
+              <span class="rs-section-count">{{ sec.feeds.length }} 个榜单</span>
+            </div>
+            <button
+              class="rs-btn rs-btn--sm rs-btn--ghost"
+              :disabled="busy || state.refreshing"
+              @click="triggerRefresh('refresh_section', { section: sec.key })"
+            >
+              刷新本区
+            </button>
+          </div>
+
+          <div v-if="!sec.feeds.length" class="rs-empty">
+            尚未启用任何{{ sec.title }}，请在插件设置中勾选开启。
+          </div>
+
+          <div v-for="feed in sec.feeds" :key="feed.id" class="rs-feed">
+            <div class="rs-feed-head">
+              <div class="rs-feed-meta">
+                <span class="rs-feed-name">{{ feed.name }}</span>
+                <span class="rs-src-tag" :class="`rs-src--${feed.source}`">{{ sourceLabel(feed.source) }}</span>
+                <span class="rs-feed-sub">
+                  {{ feed.filteredItems.length }} 项
+                  <template v-if="feed.finished_at"> · {{ feed.finished_at.slice(5, 16) }}</template>
+                </span>
+              </div>
+              <div class="rs-feed-ops">
+                <button
+                  v-if="feed.filteredItems.length > 5"
+                  class="rs-link-btn"
+                  @click="toggleExpand(feed.id)"
+                >
+                  {{ expandedFeeds[feed.id] ? '收起横滑' : `展开全部 (${feed.filteredItems.length})` }}
+                </button>
+                <button
+                  class="rs-link-btn"
+                  :disabled="busy || state.refreshing"
+                  @click="triggerRefresh('refresh_feed', { feed_id: feed.id })"
+                >
+                  刷新
+                </button>
+              </div>
+            </div>
+
+            <div v-if="feed.error" class="rs-feed-err">
+              刷新失败：{{ feed.error }}
+            </div>
+
+            <div v-if="!feed.filteredItems.length" class="rs-feed-empty">
+              {{ searchQuery ? '无匹配搜索条件的条目' : '暂无海报数据，点击右侧「刷新」拉取。' }}
+            </div>
+
+            <!-- 横向滚动轮播（默认）或 展开网格 -->
+            <div v-else class="rs-rail-wrap">
+              <button
+                v-if="!expandedFeeds[feed.id]"
+                class="rs-scroll-btn rs-scroll-btn--left"
+                aria-label="向左滚动"
+                @click="scrollRail(feed.id, -1)"
+              >
+                ‹
+              </button>
+
+              <div
+                :ref="el => setRailRef(feed.id, el)"
+                :class="expandedFeeds[feed.id] ? 'rs-grid' : 'rs-rail'"
+              >
+                <div
+                  v-for="(item, idx) in feed.filteredItems"
+                  :key="item.primary_key || `${feed.id}-${idx}`"
+                  class="rs-card"
+                >
+                  <div class="rs-poster-box" @click="openDetail(item)">
+                    <img
+                      v-if="item.poster_url"
+                      :src="item.poster_url"
+                      :alt="item.title"
+                      class="rs-poster-img"
+                      loading="lazy"
+                      referrerpolicy="no-referrer"
+                    />
+                    <div v-else class="rs-poster-fallback">
+                      <span>{{ item.title }}</span>
+                    </div>
+
+                    <!-- 左上角排名 -->
+                    <span class="rs-rank" :class="{ 'rs-rank--top': idx < 3 }">#{{ idx + 1 }}</span>
+
+                    <!-- 右上角评分 -->
+                    <span v-if="itemScore(item)" class="rs-score">★ {{ itemScore(item) }}</span>
+
+                    <!-- 左下角状态 -->
+                    <div class="rs-badges">
+                      <span
+                        v-if="statusBadge(item)"
+                        class="rs-status-chip"
+                        :class="`rs-status--${item.status}`"
+                      >
+                        {{ statusBadge(item) }}
+                      </span>
+                      <span v-if="(item.source_feeds || []).length > 1" class="rs-status-chip rs-status--multi">
+                        多榜
+                      </span>
+                    </div>
+
+                    <!-- 悬停操作层 -->
+                    <div class="rs-hover-overlay" @click.stop>
+                      <button class="rs-ov-btn rs-ov-btn--detail" @click="openDetail(item)">
+                        详情
+                      </button>
+                      <button
+                        v-if="item.status !== 'subscribed' && item.status !== 'exists'"
+                        class="rs-ov-btn rs-ov-btn--sub"
+                        :disabled="subscribingKey === itemKey(item)"
+                        @click="subscribeCard(item)"
+                      >
+                        {{ subscribingKey === itemKey(item) ? '订阅中…' : '+ 订阅' }}
+                      </button>
+                      <span v-else class="rs-ov-done">
+                        {{ item.status === 'subscribed' ? '已订阅' : '已存在' }}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div class="rs-card-info" @click="openDetail(item)">
+                    <div class="rs-card-title" :title="item.title">{{ item.title }}</div>
+                    <div class="rs-card-sub">{{ itemMeta(item) }}</div>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                v-if="!expandedFeeds[feed.id]"
+                class="rs-scroll-btn rs-scroll-btn--right"
+                aria-label="向右滚动"
+                @click="scrollRail(feed.id, 1)"
+              >
+                ›
+              </button>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- 2. BangumiTV 待确认列表 -->
+      <template v-else-if="activeTab === 'pending'">
+        <div class="rs-panel">
+          <div class="rs-section-head">
+            <div class="rs-section-title-wrap">
+              <span class="rs-accent-bar rs-accent--bangumi"></span>
+              <h3 class="rs-section-title">BangumiTV 待确认项目</h3>
+              <span class="rs-section-count">{{ state.pending_confirm.length }} 项</span>
+            </div>
+          </div>
+
+          <div v-if="!state.pending_confirm.length" class="rs-empty">
+            当前没有待确认的低置信度条目。
+          </div>
+
+          <div v-else class="rs-pending-list">
+            <div v-for="entry in state.pending_confirm" :key="entry.primary_key" class="rs-pending-row">
+              <div class="rs-pending-info">
+                <div class="rs-pending-title">
+                  {{ entry.item?.title || '未知条目' }}
+                  <span v-if="entry.item?.year" class="rs-pending-year">({{ entry.item.year }})</span>
+                </div>
+                <div class="rs-pending-sub">
+                  来源：{{ entry.feed_name || 'BangumiTV' }}
+                  <template v-if="entry.candidate">
+                    · 候选：{{ entry.candidate.title }} ({{ entry.candidate.year || '-' }}) [TMDB: {{ entry.candidate.tmdb_id || '-' }}]
+                  </template>
+                </div>
+              </div>
+              <div class="rs-pending-ops">
+                <button class="rs-btn rs-btn--sm rs-btn--primary" @click="handlePending('confirm_pending', entry.primary_key)">
+                  确认订阅
+                </button>
+                <button class="rs-btn rs-btn--sm rs-btn--ghost" @click="handlePending('dismiss_pending', entry.primary_key)">
+                  忽略
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- 3. 刷新记录 -->
+      <template v-else-if="activeTab === 'history'">
+        <div class="rs-panel">
+          <div class="rs-section-head">
+            <div class="rs-section-title-wrap">
+              <span class="rs-accent-bar rs-accent--movie"></span>
+              <h3 class="rs-section-title">最近刷新记录</h3>
+              <span class="rs-section-count">{{ state.history.length }} / 30</span>
+            </div>
+            <button
+              v-if="state.history.length"
+              class="rs-btn rs-btn--sm rs-btn--ghost"
+              @click="clearHistory"
+            >
+              清空记录
+            </button>
+          </div>
+
+          <div v-if="!state.history.length" class="rs-empty">暂无历史刷新记录。</div>
+
+          <table v-else class="rs-table">
+            <thead>
+              <tr>
+                <th>开始时间</th>
+                <th>完成时间</th>
+                <th>榜单数</th>
+                <th>新增订阅</th>
+                <th>已存在/跳过</th>
+                <th>失败</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(h, i) in state.history" :key="i">
+                <td>{{ h.started_at || '-' }}</td>
+                <td>{{ h.finished_at || '-' }}</td>
+                <td>{{ h.feed_count || 0 }}</td>
+                <td class="rs-text-ok">{{ h.subscribed_count || 0 }}</td>
+                <td>{{ h.exists_count || 0 }}</td>
+                <td :class="{ 'rs-text-err': h.failed_count > 0 }">{{ h.failed_count || 0 }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+
+const props = defineProps({
+  api: { type: [Object, Function], required: true },
+  initialConfig: { type: Object, default: () => ({}) },
+  appPage: { type: Boolean, default: false },
+  show_switch: { type: Boolean, default: true },
+})
+
+const emit = defineEmits(['close', 'switch'])
+
+const activeTab = ref('overview')
+const activeSource = ref('all')
+const searchQuery = ref('')
+const loading = ref(false)
+const loadedOnce = ref(false)
+const busy = ref(false)
+const subscribingKey = ref('')
+const expandedFeeds = reactive({})
+const railRefs = new Map()
+const toast = reactive({ text: '', type: 'info' })
+let toastTimer = null
+let pollTimer = null
+
+const state = reactive({
+  refreshing: false,
+  enabled: true,
+  auto_subscribe: false,
+  worker_configured: true,
+  last_time: '',
+  stats: {
+    enabled_feeds: 0,
+    subscribed_count: 0,
+    exists_count: 0,
+    pending_count: 0,
+    failed_count: 0,
+  },
+  sections: {
+    movie: [],
+    tv: [],
+    bangumi: [],
+  },
+  pending_confirm: [],
+  history: [],
+})
+
+const sourceFilters = [
+  { key: 'all', label: '全部' },
+  { key: 'tmdb', label: 'TMDB' },
+  { key: 'douban', label: '豆瓣' },
+  { key: 'mix', label: '混合' },
+  { key: 'bangumi', label: 'Bangumi' },
+]
+
+const tabs = computed(() => [
+  { key: 'overview', label: '总览', badge: 0 },
+  { key: 'movie', label: '电影', badge: state.sections.movie.length },
+  { key: 'tv', label: '剧集与动漫', badge: state.sections.tv.length },
+  { key: 'bangumi', label: 'BangumiTV', badge: state.sections.bangumi.length },
+  { key: 'pending', label: '待确认', badge: state.pending_confirm.length },
+  { key: 'history', label: '刷新记录', badge: 0 },
+])
+
+function showToast(text, type = 'info') {
+  toast.text = text
+  toast.type = type
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => {
+    toast.text = ''
+  }, 3200)
+}
+
+function unwrapData(res) {
+  if (!res) return null
+  if (res.data && typeof res.data === 'object' && 'sections' in res.data) return res.data
+  if ('sections' in res) return res
+  return res.data || res
+}
+
+async function fetchState(silent = false) {
+  if (!silent) loading.value = true
+  try {
+    const res = await props.api.get('plugin/RankingSubscribe/state')
+    const d = unwrapData(res)
+    if (d && d.sections) {
+      state.refreshing = !!d.refreshing
+      state.enabled = !!d.enabled
+      state.auto_subscribe = !!d.auto_subscribe
+      state.worker_configured = !!d.worker_configured
+      state.last_time = d.last_time || ''
+      Object.assign(state.stats, d.stats || {})
+      state.sections.movie = d.sections.movie || []
+      state.sections.tv = d.sections.tv || []
+      state.sections.bangumi = d.sections.bangumi || []
+      state.pending_confirm = d.pending_confirm || []
+      state.history = d.history || []
+      loadedOnce.value = true
+      if (state.refreshing) {
+        startPolling()
+      } else {
+        stopPolling()
+      }
+    }
+  } catch (e) {
+    if (!silent) showToast('加载榜单状态失败，请稍后重试', 'error')
+  } finally {
+    if (!silent) loading.value = false
+  }
+}
+
+function startPolling() {
+  if (pollTimer) return
+  pollTimer = setInterval(async () => {
+    const wasRefreshing = state.refreshing
+    await fetchState(true)
+    if (wasRefreshing && !state.refreshing) {
+      showToast('榜单刷新完成，已自动更新最新海报', 'success')
+      stopPolling()
+    }
+  }, 2500)
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+async function triggerRefresh(action, payload = undefined) {
+  busy.value = true
+  try {
+    const url =
+      action === 'refresh_feed' && payload?.feed_id
+        ? `plugin/RankingSubscribe/refresh_feed?feed_id=${encodeURIComponent(payload.feed_id)}`
+        : action === 'refresh_section' && payload?.section
+        ? `plugin/RankingSubscribe/refresh_section?section=${encodeURIComponent(payload.section)}`
+        : `plugin/RankingSubscribe/${action}`
+    await props.api.post(url, payload || {})
+    state.refreshing = true
+    showToast('已在后台开始刷新，完成后将自动更新画面…', 'info')
+    startPolling()
+  } catch (e) {
+    showToast('触发刷新失败，请检查网络连接', 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function subscribeCard(item) {
+  const key = itemKey(item)
+  subscribingKey.value = key
+  try {
+    const res = await props.api.post('plugin/RankingSubscribe/subscribe_item', {
+      primary_key: item.primary_key || '',
+      title: item.title,
+      original_title: item.original_title || '',
+      year: item.year || '',
+      media_type: item.media_type || 'movie',
+      source: item.source || 'tmdb',
+      tmdb_id: item.tmdb_id || '',
+      imdb_id: item.imdb_id || '',
+      douban_id: item.douban_id || '',
+      bangumi_id: item.bangumi_id || '',
+      season: item.season || null,
+    })
+    const status = res?.status || res?.data?.status || 'subscribed'
+    item.status = status
+    showToast(`已订阅《${item.title}》`, 'success')
+  } catch (e) {
+    showToast(`订阅《${item.title}》失败，可点「详情」手动订阅`, 'error')
+  } finally {
+    subscribingKey.value = ''
+  }
+}
+
+async function handlePending(action, pk) {
+  try {
+    await props.api.post(`plugin/RankingSubscribe/${action}?primary_key=${encodeURIComponent(pk)}`, {
+      primary_key: pk,
+    })
+    showToast(action === 'confirm_pending' ? '已确认并添加订阅' : '已忽略该条目', 'success')
+    await fetchState(true)
+  } catch (e) {
+    showToast('操作失败，请稍后重试', 'error')
+  }
+}
+
+async function clearHistory() {
+  try {
+    await props.api.post('plugin/RankingSubscribe/clear_history', {})
+    state.history = []
+    showToast('刷新记录已清空', 'success')
+  } catch (e) {
+    showToast('清空失败', 'error')
+  }
+}
+
+function openDetail(item) {
+  const href = item.mp_href || ''
+  if (!href) return
+  if (href.startsWith('http')) {
+    window.open(href, '_blank', 'noopener,noreferrer')
+    return
+  }
+  window.location.hash = href.startsWith('#') ? href : `#${href}`
+  if (!props.appPage) {
+    emit('close')
+  }
+}
+
+function setRailRef(id, el) {
+  if (el) railRefs.set(id, el)
+  else railRefs.delete(id)
+}
+
+function scrollRail(id, dir) {
+  const el = railRefs.get(id)
+  if (!el) return
+  el.scrollBy({ left: dir * Math.max(480, el.clientWidth * 0.72), behavior: 'smooth' })
+}
+
+function toggleExpand(id) {
+  expandedFeeds[id] = !expandedFeeds[id]
+}
+
+function filterFeedItems(items) {
+  const q = searchQuery.value.toLowerCase()
+  return (items || []).filter(it => {
+    if (!q) return true
+    const hay = `${it.title || ''} ${it.original_title || ''} ${it.year || ''}`.toLowerCase()
+    return hay.includes(q)
+  })
+}
+
+const visibleSections = computed(() => {
+  const defs = [
+    { key: 'movie', title: '电影榜单' },
+    { key: 'tv', title: '剧集、动漫与综艺' },
+    { key: 'bangumi', title: 'BangumiTV' },
+  ]
+  const chosen = activeTab.value === 'overview' ? defs : defs.filter(d => d.key === activeTab.value)
+  return chosen.map(d => {
+    const rawFeeds = state.sections[d.key] || []
+    const feeds = rawFeeds
+      .filter(f => activeSource.value === 'all' || f.source === activeSource.value)
+      .map(f => ({ ...f, filteredItems: filterFeedItems(f.items) }))
+    return { ...d, feeds }
+  })
+})
+
+function sourceLabel(src) {
+  return { tmdb: 'TMDB', douban: '豆瓣', mix: 'TMDB+豆瓣', bangumi: 'BangumiTV', custom: '自定义' }[src] || src
+}
+
+function itemKey(it) {
+  return it.primary_key || `${it.title}-${it.year}`
+}
+
+function itemScore(it) {
+  const v = it.tmdb_rating || it.douban_rating || it.bangumi_rating || it.rating
+  return v ? Number(v).toFixed(1) : ''
+}
+
+function statusBadge(it) {
+  return {
+    subscribed: '已订阅',
+    exists: '已存在',
+    pending_confirm: '待确认',
+    failed: '识别失败',
+  }[it.status] || ''
+}
+
+function itemMeta(it) {
+  const parts = []
+  if (it.year) parts.push(it.year)
+  if (it.media_type === 'tv' && it.season) {
+    parts.push(`S${String(it.season).padStart(2, '0')}`)
+  } else {
+    parts.push(sourceLabel(it.source))
+  }
+  return parts.join(' · ')
+}
+
+onMounted(() => {
+  fetchState(false)
+})
+
+onBeforeUnmount(() => {
+  stopPolling()
+  clearTimeout(toastTimer)
+})
+</script>
+
+<style scoped>
+.rs-root {
+  --rs-bg: rgb(var(--v-theme-surface, 255, 255, 255));
+  --rs-fg: rgb(var(--v-theme-on-surface, 24, 24, 27));
+  --rs-muted: rgba(var(--v-theme-on-surface, 24, 24, 27), 0.6);
+  --rs-border: rgba(var(--v-theme-on-surface, 24, 24, 27), 0.1);
+  --rs-soft: rgba(var(--v-theme-on-surface, 24, 24, 27), 0.045);
+  --rs-primary: rgb(var(--v-theme-primary, 99, 102, 241));
+  --rs-purple: #7e57c2;
+  background: var(--rs-bg);
+  color: var(--rs-fg);
+  padding: 18px 22px 26px;
+  min-height: 460px;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
+.rs-root--full {
+  max-width: 1520px;
+  margin: 0 auto;
+  padding: 20px 26px 40px;
+  background: transparent;
+}
+
+.rs-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--rs-border);
+}
+
+.rs-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.rs-logo-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--rs-primary);
+  box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.16);
+}
+
+.rs-logo-dot.is-spinning {
+  animation: rs-pulse 1s ease-in-out infinite;
+}
+
+@keyframes rs-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.5; }
+}
+
+.rs-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
+.rs-live-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.14);
+  color: var(--rs-primary);
+}
+
+.rs-mode-badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--rs-soft);
+  color: var(--rs-muted);
+}
+
+.rs-mode-badge--on {
+  background: rgba(16, 185, 129, 0.14);
+  color: #10b981;
+}
+
+.rs-meta-line {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--rs-muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.rs-sep { opacity: 0.4; }
+.rs-text-ok { color: #10b981; }
+.rs-text-purple { color: var(--rs-purple); }
+.rs-text-err { color: #ef4444; }
+
+.rs-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rs-btn {
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  background: var(--rs-soft);
+  color: var(--rs-fg);
+}
+
+.rs-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.rs-btn--sm { padding: 4px 10px; font-size: 12px; }
+.rs-btn--primary { background: var(--rs-primary); color: #fff; }
+.rs-btn--primary:hover:not(:disabled) { filter: brightness(1.08); }
+.rs-btn--warn { background: rgba(245, 158, 11, 0.15); color: #d97706; }
+.rs-btn--ghost { background: transparent; border-color: var(--rs-border); color: var(--rs-fg); }
+.rs-btn--ghost:hover:not(:disabled) { background: var(--rs-soft); }
+.rs-btn--icon { width: 32px; height: 32px; padding: 0; border-radius: 50%; background: transparent; color: var(--rs-muted); }
+.rs-btn--icon:hover { background: var(--rs-soft); color: var(--rs-fg); }
+
+/* 导航栏 */
+.rs-nav-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 14px 0 18px;
+}
+
+.rs-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: var(--rs-soft);
+  padding: 4px;
+  border-radius: 11px;
+}
+
+.rs-tab {
+  border: none;
+  background: transparent;
+  color: var(--rs-muted);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 13px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.18s ease;
+}
+
+.rs-tab:hover { color: var(--rs-fg); }
+.rs-tab.is-active {
+  background: var(--rs-bg);
+  color: var(--rs-fg);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+.rs-tab.is-active.is-purple { color: var(--rs-purple); }
+
+.rs-tab-badge {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--rs-soft);
+  color: var(--rs-muted);
+}
+
+.rs-filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.rs-source-pills {
+  display: flex;
+  gap: 4px;
+}
+
+.rs-pill {
+  border: 1px solid var(--rs-border);
+  background: transparent;
+  color: var(--rs-muted);
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.rs-pill.is-active {
+  background: var(--rs-primary);
+  border-color: var(--rs-primary);
+  color: #fff;
+}
+
+.rs-search {
+  border: 1px solid var(--rs-border);
+  background: var(--rs-soft);
+  color: var(--rs-fg);
+  border-radius: 999px;
+  padding: 5px 13px;
+  font-size: 12px;
+  width: 170px;
+  outline: none;
+  transition: border-color 0.16s ease, width 0.2s ease;
+}
+
+.rs-search:focus {
+  border-color: var(--rs-primary);
+  width: 210px;
+}
+
+.rs-toast {
+  margin-bottom: 14px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.rs-toast--info { background: rgba(99, 102, 241, 0.12); color: var(--rs-primary); }
+.rs-toast--success { background: rgba(16, 185, 129, 0.14); color: #059669; }
+.rs-toast--error { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
+
+.rs-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.12);
+  color: #b45309;
+  font-size: 13px;
+  margin-bottom: 16px;
+}
+
+.rs-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 64px 0;
+  gap: 12px;
+  color: var(--rs-muted);
+}
+
+.rs-spinner {
+  width: 28px;
+  height: 28px;
+  border: 3px solid var(--rs-border);
+  border-top-color: var(--rs-primary);
+  border-radius: 50%;
+  animation: rs-spin 0.8s linear infinite;
+}
+
+@keyframes rs-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* 分区 */
+.rs-section {
+  margin-bottom: 26px;
+}
+
+.rs-section--bangumi {
+  padding: 14px 16px 6px;
+  border-radius: 14px;
+  background: rgba(126, 87, 194, 0.055);
+  border: 1px solid rgba(126, 87, 194, 0.16);
+}
+
+.rs-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.rs-section-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.rs-accent-bar {
+  width: 4px;
+  height: 18px;
+  border-radius: 2px;
+}
+.rs-accent--movie { background: #2563eb; }
+.rs-accent--tv { background: #0d9488; }
+.rs-accent--bangumi { background: #7e57c2; }
+
+.rs-section-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.rs-section--bangumi .rs-section-title {
+  color: var(--rs-purple);
+}
+
+.rs-section-count {
+  font-size: 12px;
+  color: var(--rs-muted);
+}
+
+/* 单榜行 */
+.rs-feed {
+  margin-bottom: 20px;
+}
+
+.rs-feed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  gap: 8px;
+}
+
+.rs-feed-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.rs-feed-name {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.rs-src-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 6px;
+}
+.rs-src--tmdb { background: rgba(37, 99, 235, 0.12); color: #2563eb; }
+.rs-src--douban { background: rgba(22, 163, 74, 0.12); color: #16a34a; }
+.rs-src--mix { background: rgba(13, 148, 136, 0.12); color: #0d9488; }
+.rs-src--bangumi { background: rgba(126, 87, 194, 0.14); color: #7e57c2; }
+.rs-src--custom { background: var(--rs-soft); color: var(--rs-muted); }
+
+.rs-feed-sub {
+  font-size: 12px;
+  color: var(--rs-muted);
+}
+
+.rs-feed-ops {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.rs-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--rs-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.rs-link-btn:hover { text-decoration: underline; }
+.rs-link-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.rs-feed-err {
+  font-size: 12px;
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.1);
+  padding: 7px 12px;
+  border-radius: 8px;
+  margin-bottom: 10px;
+}
+
+.rs-feed-empty, .rs-empty {
+  font-size: 13px;
+  color: var(--rs-muted);
+  padding: 18px 0;
+}
+
+/* 横滑容器（完全隐藏滚动条 + 悬浮毛玻璃箭头） */
+.rs-rail-wrap {
+  position: relative;
+}
+
+.rs-rail {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 14px;
+  overflow-x: auto;
+  scroll-behavior: smooth;
+  padding: 4px 2px 8px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.rs-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.rs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
+  gap: 16px 14px;
+  padding: 4px 0 8px;
+}
+
+.rs-scroll-btn {
+  position: absolute;
+  top: 90px;
+  z-index: 4;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(15, 23, 42, 0.68);
+  color: #fff;
+  font-size: 20px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  backdrop-filter: blur(6px);
+}
+
+.rs-rail-wrap:hover .rs-scroll-btn {
+  opacity: 0.92;
+}
+
+.rs-scroll-btn:hover {
+  transform: scale(1.08);
+  background: rgba(15, 23, 42, 0.88);
+}
+
+.rs-scroll-btn--left { left: 6px; }
+.rs-scroll-btn--right { right: 6px; }
+
+/* 海报卡片 */
+.rs-card {
+  width: 148px;
+  min-width: 148px;
+  flex: 0 0 auto;
+  transition: transform 0.22s ease;
+}
+
+.rs-grid .rs-card {
+  width: 100%;
+  min-width: 0;
+}
+
+.rs-card:hover {
+  transform: translateY(-4px);
+}
+
+.rs-poster-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #1e293b;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.14);
+  cursor: pointer;
+}
+
+.rs-poster-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.35s ease;
+}
+
+.rs-card:hover .rs-poster-img {
+  transform: scale(1.06);
+}
+
+.rs-poster-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  text-align: center;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.72);
+  background: linear-gradient(145deg, #1e293b, #334155);
+}
+
+.rs-rank {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  z-index: 2;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.68);
+  color: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(4px);
+}
+
+.rs-rank--top {
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  color: #fff;
+}
+
+.rs-score {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 2;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffd54f;
+  backdrop-filter: blur(4px);
+}
+
+.rs-badges {
+  position: absolute;
+  left: 7px;
+  bottom: 7px;
+  right: 7px;
+  z-index: 2;
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  transition: opacity 0.2s ease;
+}
+
+.rs-card:hover .rs-badges {
+  opacity: 0;
+}
+
+.rs-status-chip {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: #fff;
+}
+.rs-status--subscribed { background: #10b981; }
+.rs-status--exists { background: #3b82f6; }
+.rs-status--pending_confirm { background: #7e57c2; }
+.rs-status--failed { background: #ef4444; }
+.rs-status--multi { background: #0d9488; }
+
+.rs-hover-overlay {
+  position: absolute;
+  inset: auto 0 0 0;
+  z-index: 3;
+  padding: 28px 8px 8px;
+  background: linear-gradient(to top, rgba(15, 23, 42, 0.92), rgba(15, 23, 42, 0.4) 65%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.rs-card:hover .rs-hover-overlay {
+  opacity: 1;
+}
+
+.rs-ov-btn {
+  flex: 1;
+  border: none;
+  border-radius: 7px;
+  padding: 5px 6px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: filter 0.15s ease;
+}
+
+.rs-ov-btn:hover { filter: brightness(1.1); }
+.rs-ov-btn--detail { background: rgba(255, 255, 255, 0.2); color: #fff; backdrop-filter: blur(4px); }
+.rs-ov-btn--sub { background: var(--rs-primary); color: #fff; }
+.rs-ov-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.rs-ov-done { flex: 1; text-align: center; font-size: 11px; font-weight: 700; color: #34d399; }
+
+.rs-card-info {
+  padding: 8px 2px 0;
+  cursor: pointer;
+}
+
+.rs-card-title {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.32;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.rs-card-sub {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--rs-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 待确认与历史 */
+.rs-panel {
+  border: 1px solid var(--rs-border);
+  border-radius: 14px;
+  padding: 16px 18px;
+}
+
+.rs-pending-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rs-pending-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--rs-soft);
+}
+
+.rs-pending-title { font-size: 14px; font-weight: 700; }
+.rs-pending-year { font-weight: 400; color: var(--rs-muted); margin-left: 4px; }
+.rs-pending-sub { font-size: 12px; color: var(--rs-muted); margin-top: 2px; }
+.rs-pending-ops { display: flex; gap: 8px; flex-shrink: 0; }
+
+.rs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.rs-table th, .rs-table td {
+  text-align: left;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--rs-border);
+}
+
+.rs-table th {
+  font-size: 12px;
+  color: var(--rs-muted);
+  font-weight: 600;
+}
+</style>

@@ -1,0 +1,408 @@
+<template>
+  <div class="rsc-root">
+    <div class="rsc-header">
+      <div>
+        <h3 class="rsc-title">榜单订阅助手 · 配置</h3>
+        <p class="rsc-sub">配置 RSS Worker 域名、私人令牌、定时计划与启用的榜单范围</p>
+      </div>
+      <div class="rsc-header-ops">
+        <button class="rsc-btn rsc-btn--ghost" @click="emit('switch')">返回海报页</button>
+        <button class="rsc-btn rsc-btn--icon" @click="emit('close')">✕</button>
+      </div>
+    </div>
+
+    <div class="rsc-tabs">
+      <button
+        v-for="t in tabList"
+        :key="t.key"
+        class="rsc-tab"
+        :class="{ 'is-active': tab === t.key }"
+        @click="tab = t.key"
+      >
+        {{ t.label }}
+      </button>
+    </div>
+
+    <div class="rsc-content">
+      <!-- Tab 1: 基础与 Worker 凭证 -->
+      <div v-if="tab === 'basic'" class="rsc-grid">
+        <label class="rsc-switch">
+          <input v-model="form.enabled" type="checkbox" />
+          <span>启用插件（开启后会在左侧「发现」导航栏显示入口）</span>
+        </label>
+        <label class="rsc-switch">
+          <input v-model="form.auto_subscribe" type="checkbox" />
+          <span>允许自动订阅（关闭时仅展示海报墙，可在海报上点「+ 订阅」）</span>
+        </label>
+        <label class="rsc-switch">
+          <input v-model="form.schedule_enabled" type="checkbox" />
+          <span>启用定时刷新</span>
+        </label>
+        <label class="rsc-switch">
+          <input v-model="form.notify" type="checkbox" />
+          <span>每次刷新发送 1 条汇总通知</span>
+        </label>
+        <label class="rsc-switch">
+          <input v-model="form.only_movie" type="checkbox" />
+          <span>仅处理电影榜单（关闭剧集、动漫与 BangumiTV）</span>
+        </label>
+
+        <div class="rsc-field rsc-col-2">
+          <label>RSS Worker 基础地址（填写自建域名）</label>
+          <input v-model.trim="form.worker_base_url" type="text" placeholder="https://your-tmdb-rss.workers.dev" />
+        </div>
+
+        <div class="rsc-field">
+          <label>Worker RSS 令牌（私人模式填 RSS_TOKEN，公开留空）</label>
+          <input v-model.trim="form.worker_rss_token" type="password" placeholder="对应 Worker 机密 RSS_TOKEN" />
+        </div>
+
+        <div class="rsc-field">
+          <label>定时刷新 Cron（5 位表达式）</label>
+          <input v-model.trim="form.cron" type="text" placeholder="0 8 * * *" />
+        </div>
+
+        <div class="rsc-field">
+          <label>每榜默认条数上限</label>
+          <input v-model.number="form.default_limit" type="number" min="1" max="50" />
+        </div>
+
+        <div class="rsc-field">
+          <label>最低评分（留空不限）</label>
+          <input v-model.trim="form.min_rating" type="text" placeholder="例如 7.0" />
+        </div>
+
+        <div class="rsc-field">
+          <label>最低评分人数（留空不限）</label>
+          <input v-model.trim="form.min_votes" type="text" placeholder="例如 100" />
+        </div>
+
+        <div class="rsc-field">
+          <label>剧集订阅季策略</label>
+          <select v-model="form.tv_season_mode">
+            <option value="auto">自动识别季号（推荐）</option>
+            <option value="first">仅第 1 季</option>
+            <option value="latest">最新季追更</option>
+          </select>
+        </div>
+
+        <div class="rsc-field">
+          <label>请求超时（秒）</label>
+          <input v-model.number="form.request_timeout" type="number" min="5" max="60" />
+        </div>
+
+        <div class="rsc-field rsc-col-2">
+          <label>自定义 RSS 榜单（每行一条：名称|movie或tv|来源|完整URL|数量|订阅1或0）</label>
+          <textarea
+            v-model="form.custom_feeds_text"
+            rows="3"
+            placeholder="例如：我的精选电影|movie|tmdb|https://example.com/rss.xml|10|1"
+          ></textarea>
+        </div>
+      </div>
+
+      <!-- Tab 2: 电影榜单 -->
+      <div v-else-if="tab === 'movie'" class="rsc-check-grid">
+        <label v-for="opt in presets.movie" :key="opt.value" class="rsc-check-card">
+          <input v-model="form.enabled_movie_feeds" type="checkbox" :value="opt.value" />
+          <div>
+            <div class="rsc-check-name">{{ opt.title }}</div>
+            <div class="rsc-check-desc">{{ opt.desc }}</div>
+          </div>
+        </label>
+      </div>
+
+      <!-- Tab 3: 剧集与动漫 -->
+      <div v-else-if="tab === 'tv'" class="rsc-check-grid">
+        <label v-for="opt in presets.tv" :key="opt.value" class="rsc-check-card">
+          <input v-model="form.enabled_tv_feeds" type="checkbox" :value="opt.value" />
+          <div>
+            <div class="rsc-check-name">{{ opt.title }}</div>
+            <div class="rsc-check-desc">{{ opt.desc }}</div>
+          </div>
+        </label>
+      </div>
+
+      <!-- Tab 4: BangumiTV -->
+      <div v-else-if="tab === 'bangumi'">
+        <div class="rsc-grid" style="margin-bottom: 14px">
+          <label class="rsc-switch">
+            <input v-model="form.bgm_enabled" type="checkbox" />
+            <span>启用 BangumiTV 官方 API 榜单</span>
+          </label>
+          <label class="rsc-switch">
+            <input v-model="form.bgm_only_anime" type="checkbox" />
+            <span>仅处理动画条目</span>
+          </label>
+          <div class="rsc-field">
+            <label>Bangumi API 地址</label>
+            <input v-model.trim="form.bgm_api_base" type="text" placeholder="https://api.bgm.tv" />
+          </div>
+          <div class="rsc-field">
+            <label>Bangumi Access Token（可选）</label>
+            <input v-model.trim="form.bgm_access_token" type="password" placeholder="可选，留空也可访问公开榜单" />
+          </div>
+          <div class="rsc-field">
+            <label>每榜条数上限</label>
+            <input v-model.number="form.bgm_limit" type="number" min="1" max="50" />
+          </div>
+          <div class="rsc-field">
+            <label>最低评分（留空不限）</label>
+            <input v-model.trim="form.bgm_min_rating" type="text" placeholder="例如 7.0" />
+          </div>
+        </div>
+        <div class="rsc-check-grid">
+          <label v-for="opt in presets.bangumi" :key="opt.value" class="rsc-check-card">
+            <input v-model="form.enabled_bgm_feeds" type="checkbox" :value="opt.value" />
+            <div>
+              <div class="rsc-check-name">{{ opt.title }}</div>
+              <div class="rsc-check-desc">{{ opt.desc }}</div>
+            </div>
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <div class="rsc-footer">
+      <button class="rsc-btn rsc-btn--ghost" @click="emit('close')">取消</button>
+      <button class="rsc-btn rsc-btn--primary" @click="handleSave">保存配置</button>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { onMounted, reactive, ref, watch } from 'vue'
+
+const props = defineProps({
+  api: { type: [Object, Function], required: true },
+  initialConfig: { type: Object, default: () => ({}) },
+})
+
+const emit = defineEmits(['save', 'close', 'switch'])
+
+const tab = ref('basic')
+const tabList = [
+  { key: 'basic', label: '基础与 Worker' },
+  { key: 'movie', label: '电影榜单' },
+  { key: 'tv', label: '剧集与动漫' },
+  { key: 'bangumi', label: 'BangumiTV' },
+]
+
+const presets = reactive({
+  movie: [],
+  tv: [],
+  bangumi: [],
+})
+
+const form = reactive({
+  enabled: false,
+  schedule_enabled: true,
+  cron: '0 8 * * *',
+  notify: true,
+  only_movie: false,
+  auto_subscribe: false,
+  default_limit: 10,
+  min_rating: '',
+  min_votes: '',
+  request_timeout: 15,
+  tv_season_mode: 'auto',
+  worker_base_url: '',
+  worker_rss_token: '',
+  enabled_movie_feeds: [],
+  enabled_tv_feeds: [],
+  custom_feeds_text: '',
+  bgm_enabled: true,
+  bgm_api_base: 'https://api.bgm.tv',
+  bgm_access_token: '',
+  bgm_limit: 10,
+  bgm_min_rating: '',
+  bgm_min_votes: '',
+  bgm_only_anime: true,
+  bgm_only_current_season: false,
+  enabled_bgm_feeds: [],
+})
+
+function syncFromInitial(cfg) {
+  if (!cfg || typeof cfg !== 'object') return
+  Object.keys(form).forEach(k => {
+    if (cfg[k] !== undefined) {
+      form[k] = Array.isArray(cfg[k]) ? [...cfg[k]] : cfg[k]
+    }
+  })
+}
+
+watch(
+  () => props.initialConfig,
+  val => syncFromInitial(val),
+  { immediate: true, deep: true }
+)
+
+async function loadPresets() {
+  try {
+    const res = await props.api.get('plugin/RankingSubscribe/presets')
+    const d = res?.data && 'movie' in res.data ? res.data : res
+    if (d) {
+      presets.movie = d.movie || []
+      presets.tv = d.tv || []
+      presets.bangumi = d.bangumi || []
+    }
+  } catch (e) {
+    // 静默忽略
+  }
+}
+
+function handleSave() {
+  emit('save', JSON.parse(JSON.stringify(form)))
+}
+
+onMounted(() => {
+  loadPresets()
+})
+</script>
+
+<style scoped>
+.rsc-root {
+  --rs-bg: rgb(var(--v-theme-surface, 255, 255, 255));
+  --rs-fg: rgb(var(--v-theme-on-surface, 24, 24, 27));
+  --rs-muted: rgba(var(--v-theme-on-surface, 24, 24, 27), 0.6);
+  --rs-border: rgba(var(--v-theme-on-surface, 24, 24, 27), 0.12);
+  --rs-soft: rgba(var(--v-theme-on-surface, 24, 24, 27), 0.045);
+  --rs-primary: rgb(var(--v-theme-primary, 99, 102, 241));
+  background: var(--rs-bg);
+  color: var(--rs-fg);
+  padding: 18px 22px;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
+.rsc-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--rs-border);
+}
+
+.rsc-title { margin: 0; font-size: 17px; font-weight: 700; }
+.rsc-sub { margin: 3px 0 0; font-size: 12px; color: var(--rs-muted); }
+.rsc-header-ops { display: flex; gap: 8px; align-items: center; }
+
+.rsc-tabs {
+  display: flex;
+  gap: 6px;
+  margin: 14px 0 16px;
+  background: var(--rs-soft);
+  padding: 4px;
+  border-radius: 10px;
+  width: fit-content;
+}
+
+.rsc-tab {
+  border: none;
+  background: transparent;
+  color: var(--rs-muted);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 6px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.rsc-tab.is-active {
+  background: var(--rs-bg);
+  color: var(--rs-fg);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+.rsc-content {
+  max-height: 60vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.rsc-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+.rsc-col-2 { grid-column: span 2; }
+
+.rsc-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.rsc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.rsc-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--rs-muted);
+}
+
+.rsc-field input,
+.rsc-field select,
+.rsc-field textarea {
+  border: 1px solid var(--rs-border);
+  background: var(--rs-soft);
+  color: var(--rs-fg);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+  outline: none;
+}
+
+.rsc-field input:focus,
+.rsc-field select:focus,
+.rsc-field textarea:focus {
+  border-color: var(--rs-primary);
+}
+
+.rsc-check-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.rsc-check-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--rs-border);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.rsc-check-card:hover { background: var(--rs-soft); }
+.rsc-check-name { font-size: 13px; font-weight: 700; }
+.rsc-check-desc { font-size: 11px; color: var(--rs-muted); margin-top: 2px; }
+
+.rsc-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--rs-border);
+}
+
+.rsc-btn {
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 7px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rsc-btn--primary { background: var(--rs-primary); color: #fff; }
+.rsc-btn--ghost { background: transparent; border-color: var(--rs-border); color: var(--rs-fg); }
+.rsc-btn--icon { width: 32px; height: 32px; padding: 0; border-radius: 50%; background: transparent; color: var(--rs-muted); }
+</style>

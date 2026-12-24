@@ -23,14 +23,22 @@ from app.sdk.network import RequestUtils
 from app.sdk.plugin import _PluginBase
 
 from .models import RankingItem, sanitize_log_text
-from .presets import DEFAULT_CRON, SECTION_BANGUMI, SECTION_MOVIE, SECTION_TV
+from .presets import (
+    DEFAULT_CRON,
+    PRESET_BANGUMI_FEEDS,
+    PRESET_MOVIE_FEEDS,
+    PRESET_TV_FEEDS,
+    SECTION_BANGUMI,
+    SECTION_MOVIE,
+    SECTION_TV,
+)
 from .service import (
     RankingSyncService,
     append_history,
     build_effective_feeds,
     format_summary_notification,
 )
-from .ui import build_form, build_page
+from .ui import _resolve_poster_url, build_form, build_page
 
 
 class _MoviePilotV3Bridge:
@@ -201,7 +209,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png"
-    plugin_version = "3.0.8"
+    plugin_version = "3.1.0"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -245,11 +253,55 @@ class RankingSubscribe(_PluginBase):
         return self._enabled
 
     @staticmethod
+    def get_render_mode() -> Tuple[str, str]:
+        """启用 MoviePilot V3 原生 Vue 3 联邦前端渲染。"""
+        return "vue", "dist/assets"
+
+    def get_sidebar_nav(self) -> List[Dict[str, Any]]:
+        """在主界面左侧「发现」导航栏提供全页入口。"""
+        if not self.get_state():
+            return []
+        return [
+            {
+                "nav_key": "main",
+                "title": "榜单订阅",
+                "icon": "mdi-movie-star-outline",
+                "section": "discovery",
+                "permission": "discovery",
+                "order": 25,
+            }
+        ]
+
+    @staticmethod
     def get_command() -> List[Dict[str, Any]]:
         return []
 
     def get_api(self) -> List[Dict[str, Any]]:
         return [
+            {
+                "path": "/state",
+                "endpoint": self.api_state,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取榜单订阅助手完整页面数据",
+                "description": "返回统计、三区榜单海报、待确认池、历史记录与刷新状态",
+            },
+            {
+                "path": "/presets",
+                "endpoint": self.api_presets,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取预置榜单选项列表",
+                "description": "供 Vue 配置页面渲染电影、剧集动漫与 BangumiTV 预置榜单选项",
+            },
+            {
+                "path": "/subscribe_item",
+                "endpoint": self.api_subscribe_item,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "单张海报一键订阅",
+                "description": "在榜单海报卡片上直接为指定条目创建 MoviePilot 订阅",
+            },
             {
                 "path": "/refresh_all",
                 "endpoint": self.api_refresh_all,
@@ -325,21 +377,12 @@ class RankingSubscribe(_PluginBase):
                 logger.warning(f"[榜单订阅助手] Cron 表达式无效（{self._cron}）：{exc}")
         return []
 
-    def get_form(self) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-        return build_form()
+    def get_form(self) -> Tuple[Optional[List[Dict[str, Any]]], Dict[str, Any]]:
+        _, defaults = build_form()
+        return None, defaults
 
-    def get_page(self) -> List[Dict[str, Any]]:
-        feeds = build_effective_feeds(self._config)
-        latest = self.get_data(self._DATA_KEY_LATEST) or {}
-        history = self.get_data(self._DATA_KEY_HISTORY) or []
-        pending = self.get_data(self._DATA_KEY_PENDING) or []
-        return build_page(
-            plugin_id=self.__class__.__name__,
-            feeds=feeds,
-            latest_summary=latest,
-            history=history,
-            pending_confirm=pending,
-        )
+    def get_page(self) -> Optional[List[Dict[str, Any]]]:
+        return None
 
     def stop_service(self) -> None:
         pass
@@ -438,6 +481,153 @@ class RankingSubscribe(_PluginBase):
         return self._resp(True, f"已在后台开始刷新{label}（共 {len(feeds)} 个榜单），请稍候重新打开查看")
 
     # ---------- 管理员 API 端点 ----------
+
+    @staticmethod
+    def _enrich_item_for_vue(it: Dict[str, Any]) -> Dict[str, Any]:
+        from urllib.parse import quote
+        item = dict(it)
+        item["poster_url"] = _resolve_poster_url(item.get("poster") or "")
+        href = item.get("mp_detail_path") or ""
+        if href.startswith("/media"):
+            href = f"#{href}"
+        if not href:
+            title = item.get("title") or ""
+            year = str(item.get("year") or "")
+            type_cn = "电视剧" if item.get("media_type") == "tv" else "电影"
+            if item.get("tmdb_id"):
+                href = f"#/media?mediaid=tmdb:{item['tmdb_id']}&title={quote(title)}&year={quote(year)}&type={quote(type_cn)}"
+            elif item.get("douban_id"):
+                href = f"#/media?mediaid=douban:{item['douban_id']}&title={quote(title)}&year={quote(year)}&type={quote(type_cn)}"
+            elif item.get("bangumi_id"):
+                href = f"#/media?mediaid=bangumi:{item['bangumi_id']}&title={quote(title)}&year={quote(year)}&type={quote(type_cn)}"
+            else:
+                href = item.get("detail_url") or ""
+        item["mp_href"] = href
+        return item
+
+    def api_state(self) -> Dict[str, Any]:
+        feeds = build_effective_feeds(self._config)
+        enabled_feeds = [f for f in feeds if f.enabled]
+        latest = self.get_data(self._DATA_KEY_LATEST) or {}
+        history = self.get_data(self._DATA_KEY_HISTORY) or []
+        pending = self.get_data(self._DATA_KEY_PENDING) or []
+
+        rec_map: Dict[str, Dict[str, Any]] = {}
+        for rec in (latest.get("feeds") or []):
+            if isinstance(rec, dict) and rec.get("feed_id"):
+                rec_map[rec["feed_id"]] = rec
+
+        sections: Dict[str, List[Dict[str, Any]]] = {
+            SECTION_MOVIE: [],
+            SECTION_TV: [],
+            SECTION_BANGUMI: [],
+        }
+        for f in enabled_feeds:
+            rec = rec_map.get(f.id, {})
+            items = [self._enrich_item_for_vue(it) for it in (rec.get("items") or [])]
+            sections.setdefault(f.section, []).append(
+                {
+                    "id": f.id,
+                    "name": f.name,
+                    "section": f.section,
+                    "source": f.source,
+                    "media_type": f.media_type,
+                    "sort_desc": f.sort_desc,
+                    "finished_at": rec.get("finished_at") or "",
+                    "fetched_count": rec.get("fetched_count", 0),
+                    "subscribed_count": rec.get("subscribed_count", 0),
+                    "exists_count": rec.get("exists_count", 0),
+                    "failed_count": rec.get("failed_count", 0),
+                    "error": rec.get("error") or "",
+                    "items": items,
+                }
+            )
+
+        data = {
+            "refreshing": self._lock.locked(),
+            "enabled": self._enabled,
+            "auto_subscribe": bool(self._config.get("auto_subscribe", False)),
+            "worker_configured": bool(str(self._config.get("worker_base_url") or "").strip()),
+            "last_time": latest.get("finished_at") or "",
+            "stats": {
+                "enabled_feeds": len(enabled_feeds),
+                "subscribed_count": latest.get("subscribed_count", 0),
+                "exists_count": latest.get("exists_count", 0) + latest.get("filtered_count", 0),
+                "pending_count": len(pending),
+                "failed_count": latest.get("failed_count", 0),
+            },
+            "sections": sections,
+            "pending_confirm": pending,
+            "history": history[:30],
+        }
+        return self._resp(True, "ok", data)
+
+    def api_presets(self) -> Dict[str, Any]:
+        return self._resp(
+            True,
+            "ok",
+            {
+                "movie": [
+                    {"value": f["id"], "title": f["name"], "desc": f.get("sort_desc", ""), "source": f.get("source", "")}
+                    for f in PRESET_MOVIE_FEEDS
+                ],
+                "tv": [
+                    {"value": f["id"], "title": f["name"], "desc": f.get("sort_desc", ""), "source": f.get("source", "")}
+                    for f in PRESET_TV_FEEDS
+                ],
+                "bangumi": [
+                    {"value": f["id"], "title": f["name"], "desc": f.get("sort_desc", ""), "source": f.get("source", "")}
+                    for f in PRESET_BANGUMI_FEEDS
+                ],
+            },
+        )
+
+    def api_subscribe_item(
+        self,
+        payload: Optional[Dict[str, Any]] = Body(default=None),
+    ) -> Dict[str, Any]:
+        body = payload or {}
+        title = str(body.get("title") or "").strip()
+        if not title:
+            return self._resp(False, "缺少片名，无法创建订阅")
+
+        item = RankingItem(
+            title=title,
+            original_title=str(body.get("original_title") or ""),
+            year=str(body.get("year") or ""),
+            media_type="tv" if body.get("media_type") == "tv" else "movie",
+            source=str(body.get("source") or "tmdb"),
+            tmdb_id=str(body["tmdb_id"]) if body.get("tmdb_id") else None,
+            imdb_id=str(body["imdb_id"]) if body.get("imdb_id") else None,
+            douban_id=str(body["douban_id"]) if body.get("douban_id") else None,
+            bangumi_id=str(body["bangumi_id"]) if body.get("bangumi_id") else None,
+            season=int(body["season"]) if body.get("season") else None,
+        )
+        bridge = _MoviePilotV3Bridge(username=getattr(settings, "SUPERUSER", "admin") or "admin")
+        recognized = bridge.recognize(item)
+        if not recognized:
+            return self._resp(False, f"未能识别《{title}》，请点击详情在 MoviePilot 中手动订阅")
+        if bridge.subscribe_exists(recognized, item):
+            return self._resp(True, f"《{title}》已在订阅列表中", {"status": "exists"})
+
+        ok, msg = bridge.add_subscribe(recognized, item)
+        if not ok:
+            return self._resp(False, msg or f"《{title}》订阅失败")
+
+        # 同步更新本地缓存里的卡片状态为已订阅
+        latest = self.get_data(self._DATA_KEY_LATEST) or {}
+        pk = str(body.get("primary_key") or "")
+        changed = False
+        for rec in (latest.get("feeds") or []):
+            for it in (rec.get("items") or []):
+                if (pk and it.get("primary_key") == pk) or (
+                    it.get("title") == title and str(it.get("year") or "") == item.year
+                ):
+                    it["status"] = "subscribed"
+                    changed = True
+        if changed:
+            self.save_data(self._DATA_KEY_LATEST, latest)
+        return self._resp(True, f"已添加订阅：《{title}》", {"status": "subscribed"})
 
     def api_refresh_all(self) -> Dict[str, Any]:
         feeds = [f for f in build_effective_feeds(self._config) if f.enabled]
