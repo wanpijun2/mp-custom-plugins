@@ -660,7 +660,7 @@ onBeforeUnmount(() => {
 })
 </script>
 
-<style scoped>
+<style>
 .rs-root {
   --rs-bg: rgb(var(--v-theme-surface, 255, 255, 255));
   --rs-fg: rgb(var(--v-theme-on-surface, 24, 24, 27));
