@@ -423,6 +423,13 @@ class TestRankingSubscribe(unittest.TestCase):
         form, defaults = plugin.get_form()
         self.assertTrue(len(form) > 0)
         self.assertEqual(defaults["cron"], "0 8 * * *")
+        self.assertEqual(defaults["worker_rss_token"], "")
+
+        from rankingsubscribe.service import build_worker_url
+        built = build_worker_url("https://demo.workers.dev", "/movie?release=global", limit=10, rss_token="secret_tok_99")
+        self.assertTrue(built.endswith("token=secret_tok_99"))
+        self.assertNotIn("secret_tok_99", mask_url(built))
+
 
         page = plugin.get_page()
         self.assertEqual(len(page), 3)

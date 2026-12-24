@@ -634,6 +634,7 @@ def build_form() -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
         "request_timeout": 15,
         "tv_season_mode": "auto",
         "worker_base_url": DEFAULT_WORKER_BASE_URL,
+        "worker_rss_token": "",
         "enabled_movie_feeds": [f["id"] for f in PRESET_MOVIE_FEEDS if f.get("default_enabled")],
         "enabled_tv_feeds": [f["id"] for f in PRESET_TV_FEEDS if f.get("default_enabled")],
         "custom_feeds_text": "",
@@ -737,7 +738,7 @@ def build_form() -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
                     "content": [
                         {
                             "component": "VCol",
-                            "props": {"cols": 12, "md": 8},
+                            "props": {"cols": 12, "md": 5},
                             "content": [
                                 {
                                     "component": "VTextField",
@@ -752,6 +753,21 @@ def build_form() -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
                         {
                             "component": "VCol",
                             "props": {"cols": 12, "md": 4},
+                            "content": [
+                                {
+                                    "component": "VTextField",
+                                    "props": {
+                                        "model": "worker_rss_token",
+                                        "type": "password",
+                                        "label": "Worker RSS 令牌（私人模式填 RSS_TOKEN）",
+                                        "placeholder": "公开模式留空，私人模式填 RSS_TOKEN",
+                                    },
+                                }
+                            ],
+                        },
+                        {
+                            "component": "VCol",
+                            "props": {"cols": 12, "md": 3},
                             "content": [
                                 {
                                     "component": "VSelect",

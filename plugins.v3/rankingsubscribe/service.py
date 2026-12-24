@@ -61,8 +61,9 @@ def build_worker_url(
     limit: int = 10,
     min_score: Optional[float] = None,
     min_votes: Optional[int] = None,
+    rss_token: str = "",
 ) -> str:
-    """根据用户配置的 Worker 基础地址和榜单路径组装完整 RSS URL，并合并 limit/score/votes 参数。"""
+    """根据用户配置的 Worker 基础地址和榜单路径组装完整 RSS URL，并合并 limit/score/votes/token 参数。"""
     base = (base_url or DEFAULT_WORKER_BASE_URL).strip().rstrip("/")
     if not base:
         return ""
@@ -75,6 +76,10 @@ def build_worker_url(
         query_dict["score"] = str(min_score)
     if min_votes and min_votes > 0 and "votes" not in query_dict:
         query_dict["votes"] = str(min_votes)
+    # 私人模式令牌放最后一个参数，匹配 Worker 约定；日志和 UI 会通过 mask_url 自动脱敏
+    token_val = (rss_token or "").strip()
+    if token_val and "token" not in query_dict:
+        query_dict["token"] = token_val
     return urlunsplit(
         (parts.scheme, parts.netloc, parts.path, urlencode(query_dict), "")
     )
@@ -83,6 +88,7 @@ def build_worker_url(
 def build_effective_feeds(config: Dict[str, Any]) -> List[FeedConfig]:
     """根据插件配置构建完整榜单列表（预置电影/剧集/Bangumi + 用户自定义 RSS）。"""
     worker_base = (config.get("worker_base_url") or DEFAULT_WORKER_BASE_URL).strip()
+    worker_token = str(config.get("worker_rss_token") or "").strip()
     default_limit = int(config.get("default_limit") or 10)
     min_score = _to_float(config.get("min_rating"))
     min_votes = _to_int(config.get("min_votes"))
@@ -130,6 +136,7 @@ def build_effective_feeds(config: Dict[str, Any]) -> List[FeedConfig]:
                     limit=limit,
                     min_score=min_score,
                     min_votes=min_votes,
+                    rss_token=worker_token,
                 )
 
         feeds.append(
