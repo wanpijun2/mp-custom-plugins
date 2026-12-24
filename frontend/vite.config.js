@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import federation from '@originjs/vite-plugin-federation'
-import { existsSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 function cleanArtifacts() {
@@ -17,6 +17,13 @@ function cleanArtifacts() {
       const sharedVuetify = resolve(outDir, 'assets/__federation_shared_vuetify')
       if (existsSync(sharedVuetify)) {
         rmSync(sharedVuetify, { recursive: true, force: true })
+      }
+      // MoviePilot 加载 remoteEntry 时，联邦插件生成的 CSS 根路径会指向 /assets。
+      // remoteEntry 位于插件自己的 dist/assets 目录，改为相对路径才能在 MP 中稳定加载。
+      const remoteEntry = resolve(outDir, 'assets/remoteEntry.js')
+      if (existsSync(remoteEntry)) {
+        const source = readFileSync(remoteEntry, 'utf8')
+        writeFileSync(remoteEntry, source.replace("_='/'", "_='./'"), 'utf8')
       }
     },
   }

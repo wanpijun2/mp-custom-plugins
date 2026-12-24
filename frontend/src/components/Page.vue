@@ -160,20 +160,18 @@
         <section class="rs-dashboard-card rs-subscribe-card">
           <div class="rs-dashboard-head">
             <div>
-              <div class="rs-dashboard-title">订阅动态</div>
-              <div class="rs-dashboard-sub">最近几次刷新结果</div>
+              <div class="rs-dashboard-title">最近订阅</div>
+              <div class="rs-dashboard-sub">新增订阅条目</div>
             </div>
             <button class="rs-link-btn" @click="activeTab = 'history'">查看全部</button>
           </div>
-          <div v-if="!state.history.length" class="rs-dashboard-empty">完成首次刷新后，这里会显示订阅结果。</div>
-          <div v-else class="rs-run-list">
-            <div v-for="(run, i) in state.history.slice(0, 4)" :key="`${run.finished_at || run.started_at}-${i}`" class="rs-run-row">
-              <div class="rs-run-time">{{ compactDate(run.finished_at || run.started_at) }}</div>
-              <div class="rs-run-main">
-                <span>{{ run.feed_count || 0 }} 个榜单</span>
-                <span class="rs-text-ok">新增 {{ run.subscribed_count || 0 }}</span>
-                <span>已存在 {{ run.exists_count || 0 }}</span>
-                <span v-if="run.failed_count" class="rs-text-err">失败 {{ run.failed_count }}</span>
+          <div v-if="!state.subscription_history.length" class="rs-dashboard-empty">完成首次新增订阅后，这里会显示订阅条目。</div>
+          <div v-else class="rs-subscription-list">
+            <div v-for="(item, i) in state.subscription_history.slice(0, 5)" :key="`${item.primary_key || item.title}-${i}`" class="rs-subscription-row">
+              <img v-if="item.poster_url" class="rs-subscription-poster" :src="item.poster_url" :alt="item.title" loading="lazy" />
+              <div class="rs-subscription-main">
+                <strong>{{ item.title }}</strong>
+                <span>{{ item.subscribed_at ? compactDate(item.subscribed_at) : '最近' }} · {{ item.feed_name || '榜单' }}</span>
               </div>
             </div>
           </div>
@@ -214,7 +212,7 @@
               </div>
               <div class="rs-feed-ops">
                 <button
-                  v-if="feed.filteredItems.length > 6"
+                  v-if="feed.filteredItems.length > 10"
                   class="rs-link-btn"
                   @click="toggleExpand(feed.id)"
                 >
@@ -254,7 +252,7 @@
                 :class="expandedFeeds[feed.id] ? 'rs-grid' : 'rs-rail'"
               >
                 <div
-                  v-for="(item, idx) in (expandedFeeds[feed.id] ? feed.filteredItems : feed.filteredItems.slice(0, 6))"
+                  v-for="(item, idx) in (expandedFeeds[feed.id] ? feed.filteredItems : feed.filteredItems.slice(0, 10))"
                   :key="item.primary_key || `${feed.id}-${idx}`"
                   class="rs-card"
                 >
@@ -372,13 +370,13 @@
         </div>
       </template>
 
-      <!-- 3. 刷新记录 -->
+      <!-- 3. 订阅历史与刷新记录 -->
       <template v-else-if="activeTab === 'history'">
         <div class="rs-panel">
           <div class="rs-section-head">
             <div class="rs-section-title-wrap">
               <span class="rs-accent-bar rs-accent--movie"></span>
-              <h3 class="rs-section-title">最近刷新记录</h3>
+              <h3 class="rs-section-title">订阅历史</h3>
               <span class="rs-section-count">{{ state.history.length }} / 30</span>
             </div>
             <button
@@ -465,6 +463,7 @@ const state = reactive({
   },
   pending_confirm: [],
   history: [],
+  subscription_history: [],
 })
 
 const sourceFilters = [
@@ -481,7 +480,7 @@ const tabs = computed(() => [
   { key: 'tv', label: '剧集与动漫', badge: state.sections.tv.length },
   { key: 'bangumi', label: 'BangumiTV', badge: state.sections.bangumi.length },
   { key: 'pending', label: '待确认', badge: state.pending_confirm.length },
-  { key: 'history', label: '刷新记录', badge: 0 },
+  { key: 'history', label: '订阅历史', badge: 0 },
 ])
 
 function historyDate(value) {
@@ -572,6 +571,7 @@ async function fetchState(silent = false) {
       state.sections.bangumi = d.sections.bangumi || []
       state.pending_confirm = d.pending_confirm || []
       state.history = d.history || []
+      state.subscription_history = d.subscription_history || []
       loadedOnce.value = true
       if (state.refreshing) {
         startPolling()
@@ -668,6 +668,7 @@ async function clearHistory() {
   try {
     await props.api.post('plugin/RankingSubscribe/clear_history', {})
     state.history = []
+    state.subscription_history = []
     showToast('刷新记录已清空', 'success')
   } catch (e) {
     showToast('清空失败', 'error')
@@ -681,9 +682,15 @@ function openDetail(item) {
     window.open(href, '_blank', 'noopener,noreferrer')
     return
   }
-  window.location.hash = href.startsWith('#') ? href : `#${href}`
+  const hash = href.startsWith('#') ? href : `#${href}`
+  // 先切换 MP 主路由，再关闭弹窗，避免关闭事件抢先销毁路由跳转。
+  if (window.location.hash === hash) {
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+  } else {
+    window.location.hash = hash
+  }
   if (!props.appPage) {
-    emit('close')
+    window.setTimeout(() => emit('close'), 40)
   }
 }
 
@@ -1070,6 +1077,13 @@ onBeforeUnmount(() => {
 .rs-run-row:last-child { border-bottom: 0; }
 .rs-run-time { width: 72px; flex-shrink: 0; font-size: 11px; color: var(--rs-muted); }
 .rs-run-main { display: flex; flex-wrap: wrap; gap: 4px 9px; font-size: 11px; }
+.rs-subscription-list { margin-top: 8px; }
+.rs-subscription-row { display: flex; align-items: center; gap: 9px; padding: 6px 0; border-bottom: 1px solid var(--rs-border); }
+.rs-subscription-row:last-child { border-bottom: 0; }
+.rs-subscription-poster { width: 28px; height: 40px; flex: 0 0 28px; border-radius: 4px; object-fit: cover; background: var(--rs-soft); }
+.rs-subscription-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rs-subscription-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.rs-subscription-main span { color: var(--rs-muted); font-size: 10px; }
 .rs-dashboard-empty { margin-top: 16px; color: var(--rs-muted); font-size: 12px; }
 
 /* 分区 */

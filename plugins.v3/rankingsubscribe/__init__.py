@@ -4,6 +4,7 @@
 """
 
 import threading
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from apscheduler.triggers.cron import CronTrigger
@@ -209,7 +210,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png"
-    plugin_version = "3.1.3"
+    plugin_version = "3.1.4"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -219,6 +220,7 @@ class RankingSubscribe(_PluginBase):
 
     _DATA_KEY_LATEST = "latest_summary"
     _DATA_KEY_HISTORY = "run_history"
+    _DATA_KEY_SUBSCRIPTION_HISTORY = "subscription_history"
     _DATA_KEY_PENDING = "pending_confirm"
 
     def __init__(self):
@@ -434,6 +436,22 @@ class RankingSubscribe(_PluginBase):
             self.save_data(self._DATA_KEY_LATEST, merged_latest)
             self.save_data(self._DATA_KEY_PENDING, summary.get("pending_confirm") or [])
 
+            # 保存真正新增的订阅条目，供首页按豆瓣中心风格展示最近订阅。
+            new_subscriptions = []
+            for feed_record in summary.get("feeds") or []:
+                for item in feed_record.get("items") or []:
+                    if item.get("status") == "subscribed":
+                        entry = dict(item)
+                        entry["feed_name"] = feed_record.get("feed_name") or "榜单"
+                        entry["subscribed_at"] = summary.get("finished_at") or ""
+                        new_subscriptions.append(entry)
+            if new_subscriptions:
+                old_subscriptions = self.get_data(self._DATA_KEY_SUBSCRIPTION_HISTORY) or []
+                self.save_data(
+                    self._DATA_KEY_SUBSCRIPTION_HISTORY,
+                    (new_subscriptions + old_subscriptions)[:50],
+                )
+
             history = self.get_data(self._DATA_KEY_HISTORY) or []
             self.save_data(self._DATA_KEY_HISTORY, append_history(history, summary))
 
@@ -510,6 +528,7 @@ class RankingSubscribe(_PluginBase):
         enabled_feeds = [f for f in feeds if f.enabled]
         latest = self.get_data(self._DATA_KEY_LATEST) or {}
         history = self.get_data(self._DATA_KEY_HISTORY) or []
+        subscription_history = self.get_data(self._DATA_KEY_SUBSCRIPTION_HISTORY) or []
         pending = self.get_data(self._DATA_KEY_PENDING) or []
 
         rec_map: Dict[str, Dict[str, Any]] = {}
@@ -559,6 +578,9 @@ class RankingSubscribe(_PluginBase):
             "sections": sections,
             "pending_confirm": pending,
             "history": history[:30],
+            "subscription_history": [
+                self._enrich_item_for_vue(item) for item in subscription_history[:50]
+            ],
         }
         return self._resp(True, "ok", data)
 
@@ -627,6 +649,12 @@ class RankingSubscribe(_PluginBase):
                     changed = True
         if changed:
             self.save_data(self._DATA_KEY_LATEST, latest)
+        manual_entry = item.to_dict()
+        manual_entry["status"] = "subscribed"
+        manual_entry["feed_name"] = "手动订阅"
+        manual_entry["subscribed_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        old_subscriptions = self.get_data(self._DATA_KEY_SUBSCRIPTION_HISTORY) or []
+        self.save_data(self._DATA_KEY_SUBSCRIPTION_HISTORY, [manual_entry] + old_subscriptions[:49])
         return self._resp(True, f"已添加订阅：《{title}》", {"status": "subscribed"})
 
     def api_refresh_all(self) -> Dict[str, Any]:
@@ -713,4 +741,5 @@ class RankingSubscribe(_PluginBase):
 
     def api_clear_history(self) -> Dict[str, Any]:
         self.save_data(self._DATA_KEY_HISTORY, [])
+        self.save_data(self._DATA_KEY_SUBSCRIPTION_HISTORY, [])
         return self._resp(True, "刷新历史已清空")
