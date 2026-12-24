@@ -488,17 +488,17 @@ class RankingSyncService:
         for k in item.dedup_keys():
             seen_map[k] = item
 
-        # 6. 若该榜单设置为“仅展示不订阅”
-        if not feed.subscribe:
-            item.status = "skipped"
-            item.reason = "该榜单未开启自动加入订阅"
-            record.exists_count += 1
-            return
-
-        # 7. 检查 MoviePilot 现有订阅（防重复创建）
+        # 6. 检查 MoviePilot 现有订阅（防重复创建，也让仅展示模式正确显示已订阅勾选）
         if self.bridge.subscribe_exists(recognized, item):
             item.status = "exists"
             item.reason = "已存在相同订阅"
+            record.exists_count += 1
+            return
+
+        # 7. 若该榜单设置为“仅展示不订阅”，未存在的条目只展示，不创建订阅
+        if not feed.subscribe:
+            item.status = "skipped"
+            item.reason = "该榜单未开启自动加入订阅"
             record.exists_count += 1
             return
 

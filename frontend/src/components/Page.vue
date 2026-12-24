@@ -187,16 +187,18 @@
               <h3 class="rs-section-title">{{ sec.title }}</h3>
               <span class="rs-section-count">{{ sec.feeds.length }} 个榜单</span>
             </div>
-            <button
-              class="rs-btn rs-btn--sm rs-btn--ghost"
-              :disabled="busy || state.refreshing"
-              @click.stop="triggerRefresh('refresh_section', { section: sec.key })"
-            >
-              刷新本区
-            </button>
-            <button class="rs-section-toggle" :aria-label="collapsedSections[sec.key] ? '展开分区' : '折叠分区'" @click.stop="toggleSection(sec.key)">
-              {{ collapsedSections[sec.key] ? '展开' : '折叠' }}
-            </button>
+            <div class="rs-section-actions">
+              <button
+                class="rs-btn rs-btn--sm rs-btn--ghost"
+                :disabled="busy || state.refreshing"
+                @click.stop="triggerRefresh('refresh_section', { section: sec.key })"
+              >
+                刷新本区
+              </button>
+              <button class="rs-section-toggle" :aria-label="collapsedSections[sec.key] ? '展开分区' : '折叠分区'" @click.stop="toggleSection(sec.key)">
+                {{ collapsedSections[sec.key] ? '⌄' : '⌃' }}
+              </button>
+            </div>
           </div>
 
           <div v-show="!collapsedSections[sec.key]" class="rs-section-content">
@@ -1175,6 +1177,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .rs-section-toggle { border: 0; background: transparent; color: var(--rs-primary); font-size: 12px; cursor: pointer; padding: 5px 8px; }
+.rs-section-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 
 .rs-section-title-wrap {
   display: flex;
