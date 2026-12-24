@@ -131,7 +131,7 @@
           <div class="rs-dashboard-head">
             <div>
               <div class="rs-dashboard-title">刷新日历</div>
-              <div class="rs-dashboard-sub">最近 7 天的刷新记录 · 点击日期查看明细</div>
+              <div class="rs-dashboard-sub">最近 7 天刷新记录 · 点击日期切换</div>
             </div>
             <span class="rs-dashboard-total">{{ state.history.length }} 次记录</span>
           </div>
@@ -154,21 +154,25 @@
             <span class="rs-text-ok">新增 {{ selectedCalendarNewCount }} 部</span>
             <span>已存在 {{ selectedCalendarExistsCount }} 部</span>
             <span v-if="selectedCalendarFailedCount" class="rs-text-err" title="未能匹配到 MoviePilot 媒体">识别失败 {{ selectedCalendarFailedCount }} 部</span>
-            <span v-if="selectedCalendarFailedCount" class="rs-calendar-help">未匹配到 MoviePilot 媒体，可点顶部“重试失败”</span>
-            <button
-              v-if="selectedCalendarFailedCount"
-              class="rs-btn rs-btn--sm rs-btn--warn rs-calendar-retry"
-              :disabled="busy || state.refreshing"
-              @click="triggerRefresh('retry_failed')"
-            >
-              重试失败榜单
-            </button>
-          </div>
-          <div class="rs-calendar-runs">
-            <div class="rs-calendar-runs-head">
-              <span>当天运行明细</span>
-              <span>{{ selectedCalendarEntries.length }} 次刷新</span>
+            <span v-if="selectedCalendarFailedCount" class="rs-calendar-help">未匹配到媒体，可点右侧重试</span>
+            <div class="rs-calendar-ops">
+              <button
+                v-if="selectedCalendarFailedCount"
+                class="rs-btn rs-btn--sm rs-btn--warn"
+                :disabled="busy || state.refreshing"
+                @click="triggerRefresh('retry_failed')"
+              >
+                重试失败榜单
+              </button>
+              <button
+                class="rs-link-btn rs-calendar-runs-toggle"
+                @click="showCalendarRuns = !showCalendarRuns"
+              >
+                {{ showCalendarRuns ? '收起明细' : `运行明细 (${selectedCalendarEntries.length})` }}
+              </button>
             </div>
+          </div>
+          <div v-if="showCalendarRuns" class="rs-calendar-runs">
             <div v-if="!selectedCalendarEntries.length" class="rs-calendar-runs-empty">当天暂无刷新记录</div>
             <div v-for="(run, index) in selectedCalendarEntries.slice(0, 4)" :key="`${run.finished_at || run.started_at || index}-${index}`" class="rs-calendar-run">
               <span class="rs-calendar-run-time">{{ compactDate(run.finished_at || run.started_at) }}</span>
@@ -188,7 +192,13 @@
           </div>
           <div v-if="!state.subscription_history.length" class="rs-dashboard-empty">完成首次新增订阅后，这里会显示订阅条目。</div>
           <div v-else class="rs-subscription-list">
-            <div v-for="(item, i) in state.subscription_history.slice(0, 5)" :key="`${item.primary_key || item.title}-${i}`" class="rs-subscription-row">
+            <div
+              v-for="(item, i) in state.subscription_history.slice(0, showCalendarRuns ? 5 : 3)"
+              :key="`${item.primary_key || item.title}-${i}`"
+              class="rs-subscription-row"
+              :class="{ 'is-clickable': !!item.mp_href }"
+              @click="openDetail(item)"
+            >
               <img v-if="item.poster_url" class="rs-subscription-poster" :src="item.poster_url" :alt="item.title" loading="lazy" />
               <div class="rs-subscription-main">
                 <strong>{{ item.title }}</strong>
@@ -263,21 +273,9 @@
               {{ searchQuery ? '无匹配搜索条件的条目' : '暂无海报数据，点击右侧「刷新」拉取。' }}
             </div>
 
-            <!-- 横向滚动轮播（默认）或 展开网格 -->
+            <!-- 默认 10 列完整展示，超出 10 项可点「查看全部」展开 -->
             <div v-else class="rs-rail-wrap">
-              <button
-                v-if="!expandedFeeds[feed.id]"
-                class="rs-scroll-btn rs-scroll-btn--left"
-                aria-label="向左滚动"
-                @click="scrollRail(feed.id, -1)"
-              >
-                ←
-              </button>
-
-              <div
-                :ref="el => setRailRef(feed.id, el)"
-                :class="expandedFeeds[feed.id] ? 'rs-grid' : 'rs-rail'"
-              >
+              <div :class="expandedFeeds[feed.id] ? 'rs-grid' : 'rs-rail'">
                 <div
                   v-for="(item, idx) in (expandedFeeds[feed.id] ? feed.filteredItems : feed.filteredItems.slice(0, 10))"
                   :key="item.primary_key || `${feed.id}-${idx}`"
@@ -341,15 +339,6 @@
                   </div>
                 </div>
               </div>
-
-              <button
-                v-if="!expandedFeeds[feed.id]"
-                class="rs-scroll-btn rs-scroll-btn--right"
-                aria-label="向右滚动"
-                @click="scrollRail(feed.id, 1)"
-              >
-                →
-              </button>
             </div>
             </div>
           </div>
@@ -477,7 +466,7 @@ const busy = ref(false)
 const subscribingKey = ref('')
 const expandedFeeds = reactive({})
 const collapsedSections = reactive({})
-const railRefs = new Map()
+const showCalendarRuns = ref(false)
 const toast = reactive({ text: '', type: 'info' })
 let toastTimer = null
 let pollTimer = null
@@ -571,7 +560,12 @@ const selectedCalendarExistsCount = computed(() => selectedCalendarEntries.value
 const selectedCalendarFailedCount = computed(() => selectedCalendarEntries.value.reduce((sum, run) => sum + Number(run.failed_count || 0), 0))
 
 function selectCalendarDay(key) {
-  selectedCalendarDay.value = key
+  const current = selectedCalendarDay.value || calendarDays.value[calendarDays.value.length - 1]?.key || ''
+  if (current === key) {
+    showCalendarRuns.value = !showCalendarRuns.value
+  } else {
+    selectedCalendarDay.value = key
+  }
 }
 
 function compactDate(value) {
@@ -741,17 +735,6 @@ function openDetail(item) {
   } else {
     window.location.hash = hash
   }
-}
-
-function setRailRef(id, el) {
-  if (el) railRefs.set(id, el)
-  else railRefs.delete(id)
-}
-
-function scrollRail(id, dir) {
-  const el = railRefs.get(id)
-  if (!el) return
-  el.scrollBy({ left: dir * Math.max(480, el.clientWidth * 0.72), behavior: 'smooth' })
 }
 
 function toggleExpand(id) {
@@ -1108,51 +1091,54 @@ onBeforeUnmount(() => {
 /* 首页仪表盘 */
 .rs-dashboard {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.65fr);
-  gap: 14px;
-  margin-bottom: 18px;
+  grid-template-columns: minmax(0, 1.42fr) minmax(270px, 0.58fr);
+  gap: 12px;
+  margin-bottom: 14px;
 }
 .rs-dashboard-card {
   min-width: 0;
   border: 1px solid var(--rs-border);
   border-radius: 14px;
   background: var(--rs-panel, rgba(255, 255, 255, 0.72));
-  padding: 14px 16px;
+  padding: 12px 14px;
 }
 .rs-dashboard-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.rs-dashboard-title { font-size: 15px; font-weight: 800; }
+.rs-dashboard-title { font-size: 14px; font-weight: 800; }
 .rs-dashboard-sub, .rs-dashboard-total { color: var(--rs-muted); font-size: 11px; }
-.rs-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-top: 13px; }
-.rs-calendar-day { min-width: 0; padding: 8px 4px 7px; border: 1px solid var(--rs-border); border-radius: 9px; background: transparent; color: inherit; cursor: pointer; text-align: center; }
+.rs-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-top: 10px; }
+.rs-calendar-day { min-width: 0; padding: 6px 4px; border: 1px solid var(--rs-border); border-radius: 9px; background: transparent; color: inherit; cursor: pointer; text-align: center; }
 .rs-calendar-day:hover, .rs-calendar-day.is-active { border-color: var(--rs-primary); background: rgba(124, 104, 238, 0.1); }
 .rs-calendar-week, .rs-calendar-count, .rs-calendar-new { display: block; font-size: 10px; color: var(--rs-muted); }
-.rs-calendar-day strong { display: block; margin: 3px 0; font-size: 12px; }
+.rs-calendar-day strong { display: block; margin: 2px 0; font-size: 12px; }
 .rs-calendar-new { color: #059669; font-weight: 700; }
-.rs-calendar-summary { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--rs-border); font-size: 11px; color: var(--rs-muted); }
-  .rs-calendar-runs { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rs-border); }
-  .rs-calendar-runs-head { display: flex; justify-content: space-between; color: var(--rs-muted); font-size: 11px; font-weight: 700; }
-  .rs-calendar-run { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--rs-border); font-size: 10px; }
-  .rs-calendar-run:last-child { border-bottom: 0; }
-  .rs-calendar-run-time, .rs-calendar-run-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--rs-muted); }
-  .rs-calendar-run-source { color: inherit; font-weight: 700; }
-  .rs-calendar-run-counts { white-space: nowrap; color: var(--rs-muted); }
-  .rs-calendar-run-counts b { color: #059669; }
-  .rs-calendar-run-counts em { color: #dc2626; font-style: normal; }
-  .rs-calendar-runs-empty { padding: 14px 0 4px; color: var(--rs-muted); font-size: 11px; }
+.rs-calendar-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--rs-border); font-size: 11px; color: var(--rs-muted); }
+.rs-calendar-ops { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.rs-calendar-runs-toggle { font-size: 11px; }
+.rs-calendar-runs { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rs-border); }
+.rs-calendar-run { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--rs-border); font-size: 10px; }
+.rs-calendar-run:last-child { border-bottom: 0; }
+.rs-calendar-run-time, .rs-calendar-run-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--rs-muted); }
+.rs-calendar-run-source { color: inherit; font-weight: 700; }
+.rs-calendar-run-counts { white-space: nowrap; color: var(--rs-muted); }
+.rs-calendar-run-counts b { color: #059669; }
+.rs-calendar-run-counts em { color: #dc2626; font-style: normal; }
+.rs-calendar-runs-empty { padding: 8px 0 2px; color: var(--rs-muted); font-size: 11px; }
 .rs-subscribe-card { display: flex; flex-direction: column; }
 .rs-run-list { margin-top: 9px; }
 .rs-run-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--rs-border); }
 .rs-run-row:last-child { border-bottom: 0; }
 .rs-run-time { width: 72px; flex-shrink: 0; font-size: 11px; color: var(--rs-muted); }
 .rs-run-main { display: flex; flex-wrap: wrap; gap: 4px 9px; font-size: 11px; }
-.rs-subscription-list { margin-top: 8px; }
-.rs-subscription-row { display: flex; align-items: center; gap: 9px; padding: 6px 0; border-bottom: 1px solid var(--rs-border); }
+.rs-subscription-list { margin-top: 6px; }
+.rs-subscription-row { display: flex; align-items: center; gap: 8px; padding: 4px 4px; border-bottom: 1px solid var(--rs-border); border-radius: 6px; transition: background 0.15s ease; }
+.rs-subscription-row.is-clickable { cursor: pointer; }
+.rs-subscription-row.is-clickable:hover { background: var(--rs-soft); }
 .rs-subscription-row:last-child { border-bottom: 0; }
-.rs-subscription-poster { width: 28px; height: 40px; flex: 0 0 28px; border-radius: 4px; object-fit: cover; background: var(--rs-soft); }
-.rs-subscription-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rs-subscription-poster { width: 24px; height: 34px; flex: 0 0 24px; border-radius: 4px; object-fit: cover; background: var(--rs-soft); }
+.rs-subscription-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .rs-subscription-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .rs-subscription-main span { color: var(--rs-muted); font-size: 10px; }
-.rs-dashboard-empty { margin-top: 16px; color: var(--rs-muted); font-size: 12px; }
+.rs-dashboard-empty { margin-top: 12px; color: var(--rs-muted); font-size: 12px; }
 
 /* 分区 */
 .rs-section {
@@ -1287,62 +1273,24 @@ onBeforeUnmount(() => {
   padding: 18px 0;
 }
 
-/* 横滑容器（完全隐藏滚动条 + 悬浮毛玻璃箭头） */
+/* 10 列海报墙（默认完整显示 10 张不截断） */
 .rs-rail-wrap {
   position: relative;
 }
 
 .rs-rail {
-  display: flex;
-  gap: 12px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  padding: 4px 2px 8px;
-  scrollbar-width: none;
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 10px;
+  padding: 4px 0 6px;
 }
-.rs-rail::-webkit-scrollbar { display: none; }
-.rs-rail .rs-card { flex: 0 0 calc((100% - 108px) / 10); min-width: 112px; max-width: 156px; }
 
 .rs-grid {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 14px 12px;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 12px 10px;
   padding: 4px 0 8px;
 }
-
-.rs-scroll-btn {
-  display: none;
-  position: absolute;
-  top: 90px;
-  z-index: 4;
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  background: rgba(15, 23, 42, 0.68);
-  color: #fff;
-  font-size: 20px;
-  line-height: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.2s ease, transform 0.2s ease;
-  backdrop-filter: blur(6px);
-}
-
-.rs-rail-wrap:hover .rs-scroll-btn {
-  opacity: 0.92;
-}
-
-.rs-scroll-btn:hover {
-  transform: scale(1.08);
-  background: rgba(15, 23, 42, 0.88);
-}
-
-.rs-scroll-btn--left { left: 6px; }
-.rs-scroll-btn--right { right: 6px; }
 
 /* 海报卡片 */
 .rs-card {
@@ -1393,13 +1341,13 @@ onBeforeUnmount(() => {
 
 .rs-rank {
   position: absolute;
-  top: 7px;
-  left: 7px;
+  top: 6px;
+  left: 6px;
   z-index: 2;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 6px;
+  padding: 1px 5px;
+  border-radius: 5px;
   background: rgba(15, 23, 42, 0.68);
   color: rgba(255, 255, 255, 0.88);
   backdrop-filter: blur(4px);
@@ -1412,13 +1360,13 @@ onBeforeUnmount(() => {
 
 .rs-score {
   position: absolute;
-  top: 7px;
-  right: 7px;
+  top: 6px;
+  right: 6px;
   z-index: 2;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 6px;
+  padding: 1px 5px;
+  border-radius: 5px;
   background: rgba(15, 23, 42, 0.72);
   color: #ffd54f;
   backdrop-filter: blur(4px);
@@ -1570,24 +1518,24 @@ onBeforeUnmount(() => {
 .rs-history-meta, .rs-history-time { color: var(--rs-muted); font-size: 10px; }
 .rs-history-time { padding-bottom: 9px; }
 
-@media (max-width: 1180px) {
+@media (max-width: 1100px) {
   .rs-history-list { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .rs-rail .rs-card { flex-basis: calc((100% - 60px) / 6); }
-  .rs-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .rs-rail { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px 10px; }
+  .rs-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }
 
 @media (max-width: 900px) {
   .rs-history-list { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .rs-dashboard { grid-template-columns: 1fr; }
-  .rs-rail .rs-card { flex-basis: calc((100% - 48px) / 5); }
-  .rs-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px 12px; }
+  .rs-rail { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px 10px; }
+  .rs-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px 10px; }
   .rs-section { padding: 12px 12px 6px; }
 }
 
 @media (max-width: 620px) {
   .rs-history-list { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 9px; }
-  .rs-rail .rs-card { flex-basis: calc((100% - 20px) / 3); }
-  .rs-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 10px; }
+  .rs-rail { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 9px; }
+  .rs-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 9px; }
   .rs-header-actions { width: 100%; }
   .rs-header-actions .rs-btn--primary { flex: 1; }
   .rs-tabs { width: 100%; overflow-x: auto; flex-wrap: nowrap; }
@@ -1656,15 +1604,12 @@ html[data-color-scheme="dark"] .rs-tab.is-active,
 html[data-theme="dark"] .rs-tab.is-active,
 body.dark .rs-tab.is-active { background: #252d3d; }
 
-/* 状态与轮播控件微调 */
-.rs-scroll-btn { font-family: Arial, sans-serif; font-size: 22px; line-height: 26px; padding: 0 0 3px; box-sizing: border-box; }
+/* 状态与日历微调 */
 .rs-calendar-card { background: linear-gradient(135deg, rgba(99, 102, 241, .035), transparent 58%); }
-.rs-calendar-summary { align-items: center; }
-.rs-calendar-summary .rs-text-err { padding: 3px 8px; border-radius: 999px; background: rgba(239, 68, 68, .10); }
+.rs-calendar-summary .rs-text-err { padding: 2px 8px; border-radius: 999px; background: rgba(239, 68, 68, .10); }
 .rs-calendar-help { color: var(--rs-muted); font-size: 10px; }
-.rs-calendar-retry { margin-left: auto; }
-.rs-dashboard-total { padding: 4px 9px; border-radius: 999px; background: var(--rs-soft); }
-.rs-subscription-row { min-height: 50px; }
+.rs-dashboard-total { padding: 3px 9px; border-radius: 999px; background: var(--rs-soft); }
+.rs-subscription-row { min-height: 40px; }
 .rs-root.rs-root--dark .rs-dashboard-card,
 .rs-root.rs-root--dark .rs-subscribe-card { background: #1b2230 !important; border-color: rgba(226, 232, 240, .14) !important; color: #eef2f7; }
 .rs-root.rs-root--dark .rs-subscription-row { border-color: rgba(226, 232, 240, .12); }
