@@ -28,7 +28,7 @@
 
 - **三大分区可折叠首页仪表盘**（点击插件卡片直接展示，不弹原始配置）：
   1. **电影榜单**：预置 13 个 TMDB 电影榜 + 9 个豆瓣电影榜 + 3 个 TMDB+豆瓣混合榜（评分分开展示，不混算）。
-  2. **剧集、动漫和综艺榜单**：预置 13 个剧集/国漫/日漫/本季新番/综艺榜，严格保留剧集类型并支持季号识别、在播/完结区分。
+  2. **剧集、动漫和综艺榜单**：按 TMDB、豆瓣、混合来源分组显示，包含热门剧集、国产剧、日韩剧、国漫、日漫、本季新番、豆瓣电视剧和融合剧集榜，严格保留剧集类型并支持季号识别、在播/完结区分。
   3. **BangumiTV**：直连官方 API（`/calendar`、`/v0/search/subjects`），内置当前季度番剧、热门动画、高评分动画、排名榜、每日放送 5 大分类；带 30 分钟 TTL 缓存与请求节流；低置信度条目自动进入 **「待确认」列表** 供手动确认后再订阅。
 - **自定义 RSS 扩展**：支持任意第三方 RSS 地址，每行一条：`名称|movie或tv|tmdb或douban|完整URL|数量|是否订阅(1/0)`。
 - **跨榜去重**：严格按 `TMDB ID → IMDb ID → 豆瓣 ID → Bangumi ID → 标准化标题+年份` 去重；跨榜命中自动标记「来自多个榜单」且只创建一次订阅。
@@ -50,6 +50,8 @@
 | RSS Worker 基础地址 (`worker_base_url`) | 空（需自行填写） | 填写自建 Worker 域名，例如 `https://your-tmdb-rss.workers.dev` |
 | 剧集订阅季策略 (`tv_season_mode`) | `auto` | 自动识别季号 / 仅第 1 季 / 最新季追更 |
 | 自定义 RSS 榜单 (`custom_feeds_text`) | 空 | 多行自由添加外部 RSS |
+
+> 豆瓣剧集与混合剧集预置项使用 `/douban/tv`、`/douban/tv/latest`、`/douban/tv/weekly`、`/douban/tv/chinese`、`/mix/tv`、`/mix/tv/chinese` 路径。你的 Worker 需要提供这些路径后再勾选，否则该项会提示 RSS 请求失败。
 | Bangumi API 地址 / Access Token | `https://api.bgm.tv` / 空 | 官方 API 地址与可选 Token（日志脱敏） |
 | Bangumi 仅处理动画 / 仅当前季度 | `true` / `false` | 控制 Bangumi 检索范围 |
 

@@ -101,25 +101,29 @@
       </div>
 
       <!-- Tab 2: 电影榜单 -->
-      <div v-else-if="tab === 'movie'" class="rsc-check-grid">
-        <label v-for="opt in presets.movie" :key="opt.value" class="rsc-check-card">
-          <input v-model="form.enabled_movie_feeds" type="checkbox" :value="opt.value" />
-          <div>
-            <div class="rsc-check-name">{{ opt.title }}</div>
-            <div class="rsc-check-desc">{{ opt.desc }}</div>
+      <div v-else-if="tab === 'movie'" class="rsc-feed-groups">
+        <section v-for="group in groupedPresets(presets.movie)" :key="group.key" class="rsc-feed-group">
+          <div class="rsc-group-title"><strong>{{ group.label }}</strong><span>{{ group.items.length }} 个榜单</span></div>
+          <div class="rsc-check-grid">
+            <label v-for="opt in group.items" :key="opt.value" class="rsc-check-card">
+              <input v-model="form.enabled_movie_feeds" type="checkbox" :value="opt.value" />
+              <div><div class="rsc-check-name">{{ opt.title }}</div><div class="rsc-check-desc">{{ opt.desc }}</div></div>
+            </label>
           </div>
-        </label>
+        </section>
       </div>
 
       <!-- Tab 3: 剧集与动漫 -->
-      <div v-else-if="tab === 'tv'" class="rsc-check-grid">
-        <label v-for="opt in presets.tv" :key="opt.value" class="rsc-check-card">
-          <input v-model="form.enabled_tv_feeds" type="checkbox" :value="opt.value" />
-          <div>
-            <div class="rsc-check-name">{{ opt.title }}</div>
-            <div class="rsc-check-desc">{{ opt.desc }}</div>
+      <div v-else-if="tab === 'tv'" class="rsc-feed-groups">
+        <section v-for="group in groupedPresets(presets.tv)" :key="group.key" class="rsc-feed-group">
+          <div class="rsc-group-title"><strong>{{ group.label }}</strong><span>{{ group.items.length }} 个榜单</span></div>
+          <div class="rsc-check-grid">
+            <label v-for="opt in group.items" :key="opt.value" class="rsc-check-card">
+              <input v-model="form.enabled_tv_feeds" type="checkbox" :value="opt.value" />
+              <div><div class="rsc-check-name">{{ opt.title }}</div><div class="rsc-check-desc">{{ opt.desc }}</div></div>
+            </label>
           </div>
-        </label>
+        </section>
       </div>
 
       <!-- Tab 4: BangumiTV -->
@@ -188,6 +192,20 @@ const tabList = [
   { key: 'tv', label: '剧集与动漫' },
   { key: 'bangumi', label: 'BangumiTV' },
 ]
+const sourceLabels = { tmdb: 'TMDB 榜单', douban: '豆瓣榜单', mix: 'TMDB + 豆瓣混合榜', bangumi: 'BangumiTV' }
+function groupedPresets(items) {
+  const groups = []
+  for (const item of items || []) {
+    const key = item.source || 'other'
+    let group = groups.find(entry => entry.key === key)
+    if (!group) {
+      group = { key, label: sourceLabels[key] || '其他榜单', items: [] }
+      groups.push(group)
+    }
+    group.items.push(item)
+  }
+  return groups
+}
 
 const presets = reactive({
   movie: [],
@@ -305,6 +323,11 @@ onMounted(() => {
 .rsc-section-head { display: flex; align-items: center; margin: 2px 0 12px; }
 .rsc-section-head h4 { margin: 0; font-size: 18px; }
 .rsc-section-head p { margin: 4px 0 0; color: var(--rs-muted); font-size: 12px; }
+.rsc-feed-groups { display: flex; flex-direction: column; gap: 18px; }
+.rsc-feed-group { padding: 12px 14px 14px; border: 1px solid var(--rs-border); border-radius: 14px; background: color-mix(in srgb, var(--rs-soft) 55%, var(--rs-bg)); }
+.rsc-group-title { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.rsc-group-title strong { font-size: 13px; }
+.rsc-group-title span { color: var(--rs-muted); font-size: 11px; }
 
 .rsc-content {
   /* 各分类内容量不同，固定可视高度，切换时弹窗不再上下跳动。 */
