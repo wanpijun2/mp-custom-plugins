@@ -15,14 +15,34 @@
       <aside class="rsc-sidebar">
         <div class="rsc-sidebar-title">插件设置</div>
         <button v-for="t in tabList" :key="t.key" class="rsc-nav-item" :class="{ 'is-active': tab === t.key }" @click="tab = t.key">
-          <span class="rsc-nav-icon">{{ t.key === 'basic' ? '⚙' : t.key === 'movie' ? '▣' : t.key === 'tv' ? '◈' : '◉' }}</span>
-          <span class="rsc-nav-copy"><strong>{{ t.label }}</strong><small>{{ t.key === 'basic' ? '通用参数与刷新计划' : t.key === 'movie' ? '电影榜单选择' : t.key === 'tv' ? '剧集、动漫与综艺' : 'BangumiTV 官方榜单' }}</small></span>
+          <span class="rsc-nav-icon">{{ t.key === 'overview' ? '▦' : t.key === 'basic' ? '⚙' : t.key === 'movie' ? '▣' : t.key === 'tv' ? '◈' : '◉' }}</span>
+          <span class="rsc-nav-copy"><strong>{{ t.label }}</strong><small>{{ t.key === 'overview' ? '运行链路与统计概览' : t.key === 'basic' ? '通用参数与刷新计划' : t.key === 'movie' ? '电影榜单选择' : t.key === 'tv' ? '剧集、动漫与综艺' : 'BangumiTV 官方榜单' }}</small></span>
         </button>
         <div class="rsc-sidebar-note"><strong>配置提示</strong><span>选择榜单后点击保存，下一次刷新时生效。</span></div>
       </aside>
       <main class="rsc-main">
-        <div class="rsc-section-head"><div><h4>{{ tabList.find(item => item.key === tab)?.label }}</h4><p>{{ tab === 'basic' ? '连接 Worker 并设置刷新与筛选规则' : '选择需要加入订阅助手的榜单' }}</p></div></div>
+        <div class="rsc-section-head"><div><h4>{{ tabList.find(item => item.key === tab)?.label }}</h4><p>{{ tab === 'overview' ? '查看榜单刷新、识别、订阅和记录写入的运行状态' : tab === 'basic' ? '连接 Worker 并设置刷新与筛选规则' : '选择需要加入订阅助手的榜单' }}</p></div></div>
         <div class="rsc-content">
+      <!-- Tab 0: 运行总览 -->
+      <div v-if="tab === 'overview'" class="rsc-overview">
+        <section class="rsc-overview-flow">
+          <div class="rsc-overview-heading"><strong>运行链路</strong><span>{{ overviewState.refreshing ? '后台刷新进行中' : '当前运行正常' }}</span></div>
+          <div class="rsc-flow-title">榜单订阅</div>
+          <div class="rsc-flow-row"><span>榜单刷新</span><b>→</b><span>订阅观察</span><b>→</b><span>媒体识别</span><b>→</b><span>自动订阅</span><b>→</b><span>记录写入</span></div>
+          <div class="rsc-flow-title">定时任务</div>
+          <div class="rsc-flow-row"><span>定时触发</span><b>→</b><span>读取榜单</span><b>→</b><span>跨榜去重</span><b>→</b><span>识别匹配</span><b>→</b><span>创建订阅</span></div>
+        </section>
+        <div class="rsc-overview-stats">
+          <div class="rsc-overview-stat rsc-overview-stat--green"><small>榜单订阅</small><strong>{{ overviewState.enabledFeeds }}<em> 个</em></strong><span>{{ overviewState.enabled ? '已启用' : '已停用' }}</span></div>
+          <div class="rsc-overview-stat rsc-overview-stat--purple"><small>新增订阅</small><strong>{{ overviewState.subscribedCount }}<em> 部</em></strong><span>最近一次刷新</span></div>
+          <div class="rsc-overview-stat rsc-overview-stat--blue"><small>已存在</small><strong>{{ overviewState.existsCount }}<em> 部</em></strong><span>跳过重复订阅</span></div>
+          <div class="rsc-overview-stat rsc-overview-stat--orange"><small>识别失败</small><strong>{{ overviewState.failedCount }}<em> 项</em></strong><span>可回到首页重试</span></div>
+        </div>
+        <div class="rsc-overview-panels">
+          <section class="rsc-overview-panel"><h5>最近运行</h5><div class="rsc-overview-line"><span>最后刷新</span><b>{{ overviewState.lastTime || '尚未刷新' }}</b></div><div class="rsc-overview-line"><span>运行记录</span><b>{{ overviewState.historyCount }} 次</b></div><div class="rsc-overview-line"><span>刷新模式</span><b>{{ form.schedule_enabled ? '定时刷新已开启' : '手动刷新' }}</b></div></section>
+          <section class="rsc-overview-panel"><h5>处理说明</h5><p>插件先抓取榜单，再进行跨榜去重和 MoviePilot 媒体识别。已存在的订阅会自动跳过，识别失败的条目不会创建错误订阅。</p><p>修改榜单范围后点击底部“保存配置”，下一次刷新时生效。</p></section>
+        </div>
+      </div>
       <!-- Tab 1: 基础与 Worker 凭证 -->
       <div v-if="tab === 'basic'" class="rsc-grid">
         <label class="rsc-switch">
@@ -185,8 +205,9 @@ const props = defineProps({
 
 const emit = defineEmits(['save', 'close', 'switch'])
 
-const tab = ref('basic')
+const tab = ref('overview')
 const tabList = [
+  { key: 'overview', label: '运行总览' },
   { key: 'basic', label: '基础与 Worker' },
   { key: 'movie', label: '电影榜单' },
   { key: 'tv', label: '剧集与动漫' },
@@ -211,6 +232,17 @@ const presets = reactive({
   movie: [],
   tv: [],
   bangumi: [],
+})
+
+const overviewState = reactive({
+  enabled: false,
+  refreshing: false,
+  enabledFeeds: 0,
+  subscribedCount: 0,
+  existsCount: 0,
+  failedCount: 0,
+  lastTime: '',
+  historyCount: 0,
 })
 
 const form = reactive({
@@ -270,12 +302,31 @@ async function loadPresets() {
   }
 }
 
+async function loadOverview() {
+  try {
+    const res = await props.api.get('plugin/RankingSubscribe/state')
+    const d = res?.data && 'stats' in res.data ? res.data : res
+    if (!d) return
+    overviewState.enabled = !!d.enabled
+    overviewState.refreshing = !!d.refreshing
+    overviewState.enabledFeeds = Number(d.stats?.enabled_feeds || 0)
+    overviewState.subscribedCount = Number(d.stats?.subscribed_count || 0)
+    overviewState.existsCount = Number(d.stats?.exists_count || 0)
+    overviewState.failedCount = Number(d.stats?.failed_count || 0)
+    overviewState.lastTime = d.last_time || ''
+    overviewState.historyCount = Array.isArray(d.history) ? d.history.length : 0
+  } catch (e) {
+    // 总览为辅助信息，接口失败时保留默认值，不影响配置。
+  }
+}
+
 function handleSave() {
   emit('save', JSON.parse(JSON.stringify(form)))
 }
 
 onMounted(() => {
   loadPresets()
+  loadOverview()
 })
 </script>
 
