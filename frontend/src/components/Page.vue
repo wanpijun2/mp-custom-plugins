@@ -145,15 +145,15 @@
             >
               <span class="rs-calendar-week">{{ day.week }}</span>
               <strong>{{ day.label }}</strong>
-              <span class="rs-calendar-count">{{ day.count ? `${day.count} 次` : '—' }}</span>
-              <span v-if="day.newCount" class="rs-calendar-new">+{{ day.newCount }} 部</span>
+              <span class="rs-calendar-count">{{ day.newCount ? `+${day.newCount} 部` : '无新增' }}</span>
+              <span v-if="day.existsCount" class="rs-calendar-new">已存在 {{ day.existsCount }}</span>
             </button>
           </div>
           <div class="rs-calendar-summary">
             <span>{{ selectedCalendarLabel }}</span>
-            <span>刷新 {{ selectedCalendarEntries.length }} 次</span>
             <span class="rs-text-ok">新增 {{ selectedCalendarNewCount }} 部</span>
-            <span v-if="selectedCalendarFailedCount" class="rs-text-err">失败 {{ selectedCalendarFailedCount }} 次</span>
+            <span>已存在 {{ selectedCalendarExistsCount }} 部</span>
+            <span v-if="selectedCalendarFailedCount" class="rs-text-err">失败 {{ selectedCalendarFailedCount }} 部</span>
           </div>
         </section>
 
@@ -377,10 +377,10 @@
             <div class="rs-section-title-wrap">
               <span class="rs-accent-bar rs-accent--movie"></span>
               <h3 class="rs-section-title">订阅历史</h3>
-              <span class="rs-section-count">{{ state.history.length }} / 30</span>
+            <span class="rs-section-count">{{ state.subscription_history.length }} 项</span>
             </div>
             <button
-              v-if="state.history.length"
+              v-if="state.history.length || state.subscription_history.length"
               class="rs-btn rs-btn--sm rs-btn--ghost"
               @click="clearHistory"
             >
@@ -388,30 +388,28 @@
             </button>
           </div>
 
-          <div v-if="!state.history.length" class="rs-empty">暂无历史刷新记录。</div>
+          <div v-if="!state.subscription_history.length" class="rs-empty">
+            暂无订阅条目。开启自动订阅或在榜单卡片上点击「订阅」后，这里会显示海报历史。
+          </div>
 
-          <table v-else class="rs-table">
-            <thead>
-              <tr>
-                <th>开始时间</th>
-                <th>完成时间</th>
-                <th>榜单数</th>
-                <th>新增订阅</th>
-                <th>已存在/跳过</th>
-                <th>失败</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="(h, i) in state.history" :key="i">
-                <td>{{ h.started_at || '-' }}</td>
-                <td>{{ h.finished_at || '-' }}</td>
-                <td>{{ h.feed_count || 0 }}</td>
-                <td class="rs-text-ok">{{ h.subscribed_count || 0 }}</td>
-                <td>{{ h.exists_count || 0 }}</td>
-                <td :class="{ 'rs-text-err': h.failed_count > 0 }">{{ h.failed_count || 0 }}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div v-else class="rs-history-list">
+            <button
+              v-for="(item, i) in state.subscription_history"
+              :key="`${item.primary_key || item.title}-${item.subscribed_at || i}`"
+              class="rs-history-item"
+              @click="openDetail(item)"
+            >
+              <img v-if="item.poster_url" class="rs-history-poster" :src="item.poster_url" :alt="item.title" loading="lazy" />
+              <div v-else class="rs-history-poster rs-history-poster--empty">暂无海报</div>
+              <div class="rs-history-info">
+                <strong>{{ item.title }}</strong>
+                <span>{{ item.year || '年份未知' }} · {{ item.feed_name || '榜单订阅' }}</span>
+                <small>{{ item.subscribed_at || '订阅时间未知' }}</small>
+              </div>
+              <span class="rs-history-status">订阅成功</span>
+              <span class="rs-history-arrow">›</span>
+            </button>
+          </div>
         </div>
       </template>
     </div>
@@ -510,6 +508,7 @@ const calendarDays = computed(() => {
       label: `${date.getMonth() + 1}/${date.getDate()}`,
       count: entries.length,
       newCount: entries.reduce((sum, run) => sum + Number(run.subscribed_count || 0), 0),
+      existsCount: entries.reduce((sum, run) => sum + Number(run.exists_count || 0), 0),
       entries,
     }
   })
@@ -527,6 +526,7 @@ const selectedCalendarLabel = computed(() => {
   return day ? `${day.week} ${day.label}` : '最近 7 天'
 })
 const selectedCalendarNewCount = computed(() => selectedCalendarEntries.value.reduce((sum, run) => sum + Number(run.subscribed_count || 0), 0))
+const selectedCalendarExistsCount = computed(() => selectedCalendarEntries.value.reduce((sum, run) => sum + Number(run.exists_count || 0), 0))
 const selectedCalendarFailedCount = computed(() => selectedCalendarEntries.value.reduce((sum, run) => sum + Number(run.failed_count || 0), 0))
 
 function selectCalendarDay(key) {
@@ -641,6 +641,7 @@ async function subscribeCard(item) {
       douban_id: item.douban_id || '',
       bangumi_id: item.bangumi_id || '',
       season: item.season || null,
+      poster_url: item.poster_url || '',
     })
     const status = res?.status || res?.data?.status || 'subscribed'
     item.status = status
@@ -1222,12 +1223,15 @@ onBeforeUnmount(() => {
 }
 
 .rs-rail {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  gap: 14px 12px;
-  overflow: visible;
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
   padding: 4px 2px 8px;
+  scrollbar-width: none;
 }
+.rs-rail::-webkit-scrollbar { display: none; }
+.rs-rail .rs-card { flex: 0 0 calc((100% - 108px) / 10); min-width: 112px; max-width: 156px; }
 
 .rs-grid {
   display: grid;
@@ -1483,19 +1487,32 @@ onBeforeUnmount(() => {
   color: var(--rs-muted);
   font-weight: 600;
 }
+.rs-history-list { display: flex; flex-direction: column; gap: 7px; }
+.rs-history-item { display: flex; align-items: center; gap: 12px; width: 100%; padding: 8px 10px; border: 1px solid transparent; border-radius: 10px; background: var(--rs-soft); color: inherit; text-align: left; cursor: pointer; }
+.rs-history-item:hover { border-color: var(--rs-primary); background: rgba(124, 104, 238, 0.08); }
+.rs-history-poster { width: 42px; height: 60px; flex: 0 0 42px; border-radius: 6px; object-fit: cover; background: #e5e7eb; }
+.rs-history-poster--empty { display: flex; align-items: center; justify-content: center; color: var(--rs-muted); font-size: 10px; text-align: center; }
+.rs-history-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.rs-history-info strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.rs-history-info span, .rs-history-info small { color: var(--rs-muted); font-size: 11px; }
+.rs-history-status { padding: 3px 9px; border-radius: 999px; color: #047857; background: rgba(16, 185, 129, 0.12); font-size: 11px; white-space: nowrap; }
+.rs-history-arrow { color: var(--rs-muted); font-size: 20px; }
 
 @media (max-width: 1180px) {
-  .rs-rail, .rs-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .rs-rail .rs-card { flex-basis: calc((100% - 60px) / 6); }
+  .rs-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
 
 @media (max-width: 900px) {
   .rs-dashboard { grid-template-columns: 1fr; }
-  .rs-rail, .rs-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px 12px; }
+  .rs-rail .rs-card { flex-basis: calc((100% - 48px) / 5); }
+  .rs-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px 12px; }
   .rs-section { padding: 12px 12px 6px; }
 }
 
 @media (max-width: 620px) {
-  .rs-rail, .rs-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 10px; }
+  .rs-rail .rs-card { flex-basis: calc((100% - 20px) / 3); }
+  .rs-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 10px; }
   .rs-header-actions { width: 100%; }
   .rs-header-actions .rs-btn--primary { flex: 1; }
   .rs-tabs { width: 100%; overflow-x: auto; flex-wrap: nowrap; }

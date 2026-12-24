@@ -210,7 +210,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png"
-    plugin_version = "3.1.4"
+    plugin_version = "3.1.5"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -624,6 +624,7 @@ class RankingSubscribe(_PluginBase):
             douban_id=str(body["douban_id"]) if body.get("douban_id") else None,
             bangumi_id=str(body["bangumi_id"]) if body.get("bangumi_id") else None,
             season=int(body["season"]) if body.get("season") else None,
+            poster=str(body.get("poster_url") or body.get("poster") or ""),
         )
         bridge = _MoviePilotV3Bridge(username=getattr(settings, "SUPERUSER", "admin") or "admin")
         recognized = bridge.recognize(item)
