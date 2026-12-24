@@ -201,7 +201,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png"
-    plugin_version = "3.0.6"
+    plugin_version = "3.0.7"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -417,23 +417,32 @@ class RankingSubscribe(_PluginBase):
             return {"success": True, "message": "未启用任何榜单"}
         return self._execute_feeds(feeds, send_notify=True)
 
+    @staticmethod
+    def _resp(success: bool, message: str = "", data: Any = None) -> Dict[str, Any]:
+        """MoviePilot V3 前端标准响应信封（必须包含 success / message / data 三个字段）。"""
+        return {
+            "success": success,
+            "message": message,
+            "data": {} if data is None else data,
+        }
+
     def _trigger_async_feeds(self, feeds: List[Any], send_notify: bool, label: str) -> Dict[str, Any]:
         """后台线程执行刷新，接口立即返回，避免前端等待超时误报「刷新失败」。"""
         if self._lock.locked():
-            return {"success": True, "message": "已有刷新任务正在后台运行，请稍候重新打开查看"}
+            return self._resp(True, "已有刷新任务正在后台运行，请稍候重新打开查看")
 
         def _worker():
             self._execute_feeds(feeds, send_notify=send_notify)
 
         threading.Thread(target=_worker, daemon=True).start()
-        return {"success": True, "message": f"已在后台开始刷新{label}（共 {len(feeds)} 个榜单），请稍候重新打开查看"}
+        return self._resp(True, f"已在后台开始刷新{label}（共 {len(feeds)} 个榜单），请稍候重新打开查看")
 
     # ---------- 管理员 API 端点 ----------
 
     def api_refresh_all(self) -> Dict[str, Any]:
         feeds = [f for f in build_effective_feeds(self._config) if f.enabled]
         if not feeds:
-            return {"success": False, "message": "当前没有已启用的榜单"}
+            return self._resp(False, "当前没有已启用的榜单")
         return self._trigger_async_feeds(feeds, send_notify=True, label="全部榜单")
 
     def api_refresh_section(
@@ -443,14 +452,14 @@ class RankingSubscribe(_PluginBase):
     ) -> Dict[str, Any]:
         sec = (section or (payload or {}).get("section") or "").strip()
         if sec not in (SECTION_MOVIE, SECTION_TV, SECTION_BANGUMI):
-            return {"success": False, "message": f"不支持的分区：{sec}"}
+            return self._resp(False, f"不支持的分区：{sec}")
         feeds = [
             f
             for f in build_effective_feeds(self._config)
             if f.enabled and f.section == sec
         ]
         if not feeds:
-            return {"success": False, "message": f"分区「{sec}」下没有已启用的榜单"}
+            return self._resp(False, f"分区「{sec}」下没有已启用的榜单")
         return self._trigger_async_feeds(feeds, send_notify=True, label=f"分区 {sec}")
 
     def api_refresh_feed(
@@ -461,7 +470,7 @@ class RankingSubscribe(_PluginBase):
         fid = (feed_id or (payload or {}).get("feed_id") or "").strip()
         feeds = [f for f in build_effective_feeds(self._config) if f.id == fid]
         if not feeds:
-            return {"success": False, "message": f"未找到榜单：{fid}"}
+            return self._resp(False, f"未找到榜单：{fid}")
         return self._trigger_async_feeds(feeds, send_notify=False, label=f"「{feeds[0].name}」")
 
     def api_retry_failed(self) -> Dict[str, Any]:
@@ -472,7 +481,7 @@ class RankingSubscribe(_PluginBase):
             if f.get("failed_count", 0) > 0 or f.get("error")
         }
         if not failed_ids:
-            return {"success": True, "message": "当前没有需要重试的失败榜单"}
+            return self._resp(True, "当前没有需要重试的失败榜单")
         feeds = [f for f in build_effective_feeds(self._config) if f.id in failed_ids]
         return self._trigger_async_feeds(feeds, send_notify=False, label="失败榜单")
 
@@ -485,21 +494,21 @@ class RankingSubscribe(_PluginBase):
         pending = self.get_data(self._DATA_KEY_PENDING) or []
         target = next((p for p in pending if p.get("primary_key") == pk), None)
         if not target:
-            return {"success": False, "message": "未找到对应的待确认项"}
+            return self._resp(False, "未找到对应的待确认项")
 
         it_data = target.get("item") or {}
         item = RankingItem(**{k: v for k, v in it_data.items() if k in RankingItem.__dataclass_fields__})
         bridge = _MoviePilotV3Bridge(username=getattr(settings, "SUPERUSER", "admin") or "admin")
         recognized = target.get("candidate") or bridge.recognize(item)
         if not recognized:
-            return {"success": False, "message": "MoviePilot 仍无法识别该条目，请在搜索页手动订阅"}
+            return self._resp(False, "MoviePilot 仍无法识别该条目，请在搜索页手动订阅")
 
         ok, msg = bridge.add_subscribe(recognized, item)
         if ok:
             remaining = [p for p in pending if p.get("primary_key") != pk]
             self.save_data(self._DATA_KEY_PENDING, remaining)
-            return {"success": True, "message": msg or "已手动确认并创建订阅"}
-        return {"success": False, "message": msg or "订阅创建失败"}
+            return self._resp(True, msg or "已手动确认并创建订阅")
+        return self._resp(False, msg or "订阅创建失败")
 
     def api_dismiss_pending(
         self,
@@ -510,8 +519,8 @@ class RankingSubscribe(_PluginBase):
         pending = self.get_data(self._DATA_KEY_PENDING) or []
         remaining = [p for p in pending if p.get("primary_key") != pk]
         self.save_data(self._DATA_KEY_PENDING, remaining)
-        return {"success": True, "message": "已忽略该待确认项"}
+        return self._resp(True, "已忽略该待确认项")
 
     def api_clear_history(self) -> Dict[str, Any]:
         self.save_data(self._DATA_KEY_HISTORY, [])
-        return {"success": True, "message": "刷新历史已清空"}
+        return self._resp(True, "刷新历史已清空")
