@@ -3,14 +3,15 @@
     "name": "榜单订阅助手",
     "description": "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影、剧集、动漫与综艺跨榜去重与自动订阅。",
     "labels": "订阅,榜单,TMDB,豆瓣,Bangumi",
-    "version": "3.3.12",
+    "version": "3.3.13",
     "icon": "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe.svg",
     "author": "wanpijun2",
     "level": 1,
     "v3": true,
     "system_version": ">=3.0.0",
     "history": {
-      "v3.3.12": "优化首页统计文案，明确区分本次刷新数量与当天日历累计数量。",
+      "v3.3.13": "修复仪表盘日历卡片被右侧订阅内容撑高造成空白，增加当天运行明细。",
+      "v3.3.13": "优化首页统计文案，明确区分本次刷新数量与当天日历累计数量。",
       "v3.3.11": "修复已入库媒体仍被重复创建订阅的问题，订阅前先检查媒体库，已入库条目直接跳过。",
       "v3.3.10": "优化设置页卡片布局，新增保存后立即运行一次开关，勾选后保存配置会立即后台刷新。",
       "v3.3.9": "更换为榜单订阅助手专用图标，移除豆瓣图标素材。",
@@ -42,3 +43,4 @@
     }
   }
 }
+

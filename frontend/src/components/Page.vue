@@ -164,6 +164,18 @@
               重试失败榜单
             </button>
           </div>
+          <div class="rs-calendar-runs">
+            <div class="rs-calendar-runs-head">
+              <span>当天运行明细</span>
+              <span>{{ selectedCalendarEntries.length }} 次刷新</span>
+            </div>
+            <div v-if="!selectedCalendarEntries.length" class="rs-calendar-runs-empty">当天暂无刷新记录</div>
+            <div v-for="(run, index) in selectedCalendarEntries.slice(0, 4)" :key="`${run.finished_at || run.started_at || index}-${index}`" class="rs-calendar-run">
+              <span class="rs-calendar-run-time">{{ compactDate(run.finished_at || run.started_at) }}</span>
+              <span class="rs-calendar-run-source">{{ run.feed_name || run.source_name || '榜单刷新' }}</span>
+              <span class="rs-calendar-run-counts"><b>+{{ Number(run.subscribed_count || 0) }}</b> · 已存在 {{ Number(run.exists_count || 0) }}<em v-if="Number(run.failed_count || 0)"> · 失败 {{ Number(run.failed_count || 0) }}</em></span>
+            </div>
+          </div>
         </section>
 
         <section class="rs-dashboard-card rs-subscribe-card">
@@ -1171,6 +1183,16 @@ onBeforeUnmount(() => {
 .rs-calendar-day strong { display: block; margin: 3px 0; font-size: 12px; }
 .rs-calendar-new { color: #059669; font-weight: 700; }
 .rs-calendar-summary { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--rs-border); font-size: 11px; color: var(--rs-muted); }
+  .rs-calendar-runs { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rs-border); }
+  .rs-calendar-runs-head { display: flex; justify-content: space-between; color: var(--rs-muted); font-size: 11px; font-weight: 700; }
+  .rs-calendar-run { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--rs-border); font-size: 10px; }
+  .rs-calendar-run:last-child { border-bottom: 0; }
+  .rs-calendar-run-time, .rs-calendar-run-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--rs-muted); }
+  .rs-calendar-run-source { color: inherit; font-weight: 700; }
+  .rs-calendar-run-counts { white-space: nowrap; color: var(--rs-muted); }
+  .rs-calendar-run-counts b { color: #059669; }
+  .rs-calendar-run-counts em { color: #dc2626; font-style: normal; }
+  .rs-calendar-runs-empty { padding: 14px 0 4px; color: var(--rs-muted); font-size: 11px; }
 .rs-subscribe-card { display: flex; flex-direction: column; }
 .rs-run-list { margin-top: 9px; }
 .rs-run-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--rs-border); }
@@ -1681,3 +1703,4 @@ body.dark .rs-tab.is-active { background: #252d3d; }
 .rs-dashboard-total { padding: 4px 9px; border-radius: 999px; background: var(--rs-soft); }
 .rs-subscription-row { min-height: 50px; }
 </style>
+

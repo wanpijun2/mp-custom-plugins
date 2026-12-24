@@ -217,7 +217,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png"
-    plugin_version = "3.3.12"
+    plugin_version = "3.3.13"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -762,3 +762,4 @@ class RankingSubscribe(_PluginBase):
         self.save_data(self._DATA_KEY_HISTORY, [])
         self.save_data(self._DATA_KEY_SUBSCRIPTION_HISTORY, [])
         return self._resp(True, "刷新历史已清空")
+
