@@ -15,9 +15,9 @@
           <span class="rs-sep">·</span>
           <span>已启用 <b>{{ state.stats.enabled_feeds }}</b> 榜</span>
           <span class="rs-sep">·</span>
-          <span class="rs-text-ok">新增 <b>{{ state.stats.subscribed_count }}</b></span>
+          <span class="rs-text-ok">本次新增 <b>{{ state.stats.subscribed_count }}</b></span>
           <span class="rs-sep">·</span>
-          <span>已存在 <b>{{ state.stats.exists_count }}</b></span>
+          <span>本次已存在 <b>{{ state.stats.exists_count }}</b></span>
           <template v-if="state.stats.pending_count">
             <span class="rs-sep">·</span>
             <span class="rs-text-purple">待确认 <b>{{ state.stats.pending_count }}</b></span>
