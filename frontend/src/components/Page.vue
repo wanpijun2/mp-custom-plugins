@@ -1,5 +1,5 @@
 <template>
-  <div class="rs-root" :class="{ 'rs-root--full': appPage, 'rs-root--detail-hidden': detailActive }">
+  <div class="rs-root" :class="{ 'rs-root--full': appPage, 'rs-root--detail-hidden': detailActive, 'rs-root--dark': darkTheme }">
     <!-- 顶部命令栏 -->
     <header class="rs-header">
       <div class="rs-header-left">
@@ -447,7 +447,19 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
-const BUILD_VERSION = '3.3.15'
+const BUILD_VERSION = '3.3.16'
+const darkTheme = ref(false)
+let themeObserver
+
+function syncDarkTheme() {
+  const nodes = [document.documentElement, document.body].filter(Boolean)
+  const classes = nodes.map(node => String(node.className || '')).join(' ')
+  const attrs = nodes.map(node => `${node.getAttribute('data-theme') || ''} ${node.getAttribute('data-color-scheme') || ''}`).join(' ')
+  const bg = getComputedStyle(document.body).backgroundColor || ''
+  const rgb = bg.match(/\d+/g)?.map(Number) || []
+  const darkBackground = rgb.length >= 3 && (rgb[0] + rgb[1] + rgb[2]) < 300
+  darkTheme.value = /dark|v-theme--dark/i.test(`${classes} ${attrs}`) || darkBackground
+}
 
 const props = defineProps({
   api: { type: [Object, Function], required: true },
@@ -884,11 +896,16 @@ function itemMeta(it) {
 }
 
 onMounted(() => {
+  syncDarkTheme()
+  themeObserver = new MutationObserver(syncDarkTheme)
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-scheme'] })
+  themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-scheme'] })
   fetchState(false)
   window.addEventListener('hashchange', handleRouteChange)
 })
 
 onBeforeUnmount(() => {
+  themeObserver?.disconnect()
   stopPolling()
   clearTimeout(toastTimer)
   window.removeEventListener('hashchange', handleRouteChange)
@@ -1724,5 +1741,9 @@ body.dark .rs-tab.is-active { background: #252d3d; }
 .rs-calendar-retry { margin-left: auto; }
 .rs-dashboard-total { padding: 4px 9px; border-radius: 999px; background: var(--rs-soft); }
 .rs-subscription-row { min-height: 50px; }
+.rs-root.rs-root--dark .rs-dashboard-card,
+.rs-root.rs-root--dark .rs-subscribe-card { background: #1b2230 !important; border-color: rgba(226, 232, 240, .14) !important; color: #eef2f7; }
+.rs-root.rs-root--dark .rs-subscription-row { border-color: rgba(226, 232, 240, .12); }
+.rs-root.rs-root--dark .rs-subscription-main span { color: #aeb8c8; }
 </style>
 

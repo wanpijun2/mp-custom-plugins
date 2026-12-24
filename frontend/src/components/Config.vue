@@ -1,5 +1,5 @@
 <template>
-  <div class="rsc-root">
+  <div class="rsc-root" :class="{ 'rsc-root--dark': darkTheme }">
     <div class="rsc-header">
       <div>
         <h3 class="rsc-title">榜单订阅助手 · 配置</h3>
@@ -200,7 +200,19 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+
+const darkTheme = ref(false)
+let themeObserver
+
+function syncDarkTheme() {
+  const nodes = [document.documentElement, document.body].filter(Boolean)
+  const classes = nodes.map(node => String(node.className || '')).join(' ')
+  const attrs = nodes.map(node => `${node.getAttribute('data-theme') || ''} ${node.getAttribute('data-color-scheme') || ''}`).join(' ')
+  const bg = getComputedStyle(document.body).backgroundColor || ''
+  const rgb = bg.match(/\d+/g)?.map(Number) || []
+  darkTheme.value = /dark|v-theme--dark/i.test(`${classes} ${attrs}`) || (rgb.length >= 3 && (rgb[0] + rgb[1] + rgb[2]) < 300)
+}
 
 const props = defineProps({
   api: { type: [Object, Function], required: true },
@@ -343,9 +355,15 @@ function handleSave() {
 }
 
 onMounted(() => {
+  syncDarkTheme()
+  themeObserver = new MutationObserver(syncDarkTheme)
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-scheme'] })
+  themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-scheme'] })
   loadPresets()
   loadOverview()
 })
+
+onBeforeUnmount(() => themeObserver?.disconnect())
 </script>
 
 <style scoped>
@@ -615,6 +633,10 @@ onMounted(() => {
 :global(html[data-color-scheme="dark"]) .rsc-check-card input[type='checkbox'],
 :global(html[data-theme="dark"]) .rsc-check-card input[type='checkbox'],
 :global(body.dark) .rsc-check-card input[type='checkbox'] { background: #202735; border-color: #64748b; }
+.rsc-root.rsc-root--dark .rsc-feed-group { --group-bg: rgba(30, 36, 48, .88); --group-border: rgba(226, 232, 240, .14); color: #eef2f7; }
+.rsc-root.rsc-root--dark .rsc-check-card { background: rgba(30, 36, 48, .88) !important; border-color: rgba(226, 232, 240, .14) !important; color: #eef2f7; }
+.rsc-root.rsc-root--dark .rsc-check-card:has(input:checked) { background: color-mix(in srgb, var(--group-color, #8b5cf6) 18%, #1e2430) !important; }
+.rsc-root.rsc-root--dark .rsc-check-desc { color: #aeb8c8; }
 :global(html.v-theme--dark) .rsc-field input,
 :global(html.v-theme--dark) .rsc-field select,
 :global(html.v-theme--dark) .rsc-field textarea,
