@@ -97,12 +97,15 @@ class _MoviePilotV3Bridge:
         bangumi_id = getattr(mediainfo, "bangumi_id", None)
 
         mp_detail = ""
+        title_q = getattr(mediainfo, "title", None) or item.title
+        year_q = str(getattr(mediainfo, "year", "") or item.year)
+        type_q = "电视剧" if rec_type == "tv" else "电影"
         if tmdb_id:
-            mp_detail = f"/media?mediaid=tmdb:{tmdb_id}&type={'电视剧' if rec_type == 'tv' else '电影'}"
+            mp_detail = f"#/media?mediaid=tmdb:{tmdb_id}&title={title_q}&year={year_q}&type={type_q}"
         elif douban_id:
-            mp_detail = f"/media?mediaid=douban:{douban_id}&type={'电视剧' if rec_type == 'tv' else '电影'}"
+            mp_detail = f"#/media?mediaid=douban:{douban_id}&title={title_q}&year={year_q}&type={type_q}"
         elif bangumi_id:
-            mp_detail = f"/media?mediaid=bangumi:{bangumi_id}&type={'电视剧' if rec_type == 'tv' else '电影'}"
+            mp_detail = f"#/media?mediaid=bangumi:{bangumi_id}&title={title_q}&year={year_q}&type={type_q}"
 
         season = item.season
         if rec_type == "tv" and not season:
@@ -198,7 +201,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png"
-    plugin_version = "3.0.4"
+    plugin_version = "3.0.5"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"

@@ -4,6 +4,7 @@
 """
 
 from typing import Any, Dict, List, Tuple
+from urllib.parse import quote
 
 from .models import FeedConfig, mask_url
 from .presets import (
@@ -81,12 +82,28 @@ def _build_item_card(item: Dict[str, Any], rank_idx: int = 0) -> Dict[str, Any]:
         meta_parts.append(f"S{int(item['season']):02d}")
     meta_line = " · ".join(meta_parts) if meta_parts else "暂无评分"
 
-    href = item.get("mp_detail_path") or item.get("detail_url") or ""
+    # 组装 MoviePilot 内部媒体详情页 Hash 路由（#/media?mediaid=...），兼容已有缓存
+    href = item.get("mp_detail_path") or ""
+    if href.startswith("/media"):
+        href = f"#{href}"
+    if not href:
+        type_cn = "电视剧" if item.get("media_type") == "tv" else "电影"
+        t_enc = quote(title)
+        y_enc = quote(str(year)) if year else ""
+        if item.get("tmdb_id"):
+            href = f"#/media?mediaid=tmdb:{item['tmdb_id']}&title={t_enc}&year={y_enc}&type={quote(type_cn)}"
+        elif item.get("douban_id"):
+            href = f"#/media?mediaid=douban:{item['douban_id']}&title={t_enc}&year={y_enc}&type={quote(type_cn)}"
+        elif item.get("bangumi_id"):
+            href = f"#/media?mediaid=bangumi:{item['bangumi_id']}&title={t_enc}&year={y_enc}&type={quote(type_cn)}"
+        else:
+            href = item.get("detail_url") or ""
+
     card_props: Dict[str, Any] = {
         "variant": "flat",
         "color": "transparent",
         "class": "pa-0",
-        "style": "width: 126px; min-width: 126px; max-width: 126px; flex: 0 0 auto;",
+        "style": "width: 126px; min-width: 126px; max-width: 126px; flex: 0 0 auto; cursor: pointer;",
     }
     if href:
         card_props["href"] = href
