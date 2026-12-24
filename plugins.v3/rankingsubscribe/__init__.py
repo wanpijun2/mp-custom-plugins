@@ -160,7 +160,7 @@ class _MoviePilotV3Bridge:
         # V3 的订阅存在判断只覆盖“订阅列表”。媒体已经入库时，订阅列表可能没有对应记录，
         # 继续调用 add 会把已入库媒体重新加入订阅并触发“已完成订阅”通知，因此先查媒体库。
         try:
-            if self._media_chain.media_exists(mediainfo=mediainfo) is not None:
+            if self.media_library_exists(recognized):
                 return True
         except Exception as exc:
             logger.warning(f"[榜单订阅助手] 检查媒体库是否存在异常：{sanitize_log_text(str(exc))}")
@@ -183,7 +183,21 @@ class _MoviePilotV3Bridge:
         if not mediainfo:
             return False
         try:
-            return bool(self._media_chain.media_exists(mediainfo=mediainfo))
+            exist_info = self._media_chain.media_exists(mediainfo=mediainfo)
+            if not exist_info:
+                return False
+            # MoviePilot 的媒体详情可以先有元数据，只有实际服务器/路径/季集信息
+            # 才代表流媒体库中确实有可用内容。
+            for attr in ("server", "path", "media_path", "file_path"):
+                if str(getattr(exist_info, attr, "") or "").strip():
+                    return True
+            files = getattr(exist_info, "files", None)
+            if isinstance(files, (list, tuple, set, dict)) and len(files) > 0:
+                return True
+            seasons = getattr(exist_info, "seasons", None)
+            if isinstance(seasons, dict):
+                return any(bool(episodes) for episodes in seasons.values())
+            return False
         except Exception as exc:
             logger.warning(f"[榜单订阅助手] 刷新媒体库状态异常：{sanitize_log_text(str(exc))}")
             return False
@@ -229,7 +243,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png"
-    plugin_version = "3.3.20"
+    plugin_version = "3.3.21"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
