@@ -683,7 +683,13 @@ function openDetail(item) {
     window.open(href, '_blank', 'noopener,noreferrer')
     return
   }
-  const hash = href.startsWith('#') ? href : `#${href}`
+  let hash = href.startsWith('#') ? href : `#${href}`
+  // 兼容旧缓存中的 mediaid=tmdb:123 格式，统一转换为 MoviePilot V3 路由。
+  const legacy = hash.match(/([?&])mediaid=(tmdb|douban|bangumi):([^&]+)/i)
+  if (legacy) {
+    const source = { tmdb: 'themoviedb', douban: 'douban', bangumi: 'bangumi' }[legacy[2].toLowerCase()]
+    hash = hash.replace(legacy[0], `${legacy[1]}media_source=${source}&media_id=${legacy[3]}`)
+  }
   // 先切换 MP 主路由，再关闭弹窗，避免关闭事件抢先销毁路由跳转。
   if (window.location.hash === hash) {
     window.dispatchEvent(new HashChangeEvent('hashchange'))
