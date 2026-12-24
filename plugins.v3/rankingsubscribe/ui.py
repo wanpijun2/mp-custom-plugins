@@ -57,135 +57,145 @@ def _stat_pill(label: str, value: Any, color: str = "primary") -> Dict[str, Any]
     }
 
 
-def _build_item_card(item: Dict[str, Any]) -> Dict[str, Any]:
+def _build_item_card(item: Dict[str, Any], rank_idx: int = 0) -> Dict[str, Any]:
+    """Emby / MoviePilot 发现页风格的紧凑横滑海报卡片（宽 126px，圆角浮雕海报 + 极简底部信息）。"""
     status = item.get("status") or "pending"
     status_text, status_color = STATUS_META.get(status, ("未知", "secondary"))
     title = item.get("title") or "未知标题"
     year = item.get("year") or ""
     poster = item.get("poster") or ""
-    mtype_label = "剧集" if item.get("media_type") == "tv" else "电影"
-    if item.get("media_type") == "tv" and item.get("season"):
-        mtype_label = f"S{int(item['season']):02d}"
 
-    # 评分展示：TMDB / 豆瓣 / Bangumi 分开标明，不混为一个评分
-    rating_parts: List[str] = []
+    # 评分展示：TMDB / 豆瓣 / Bangumi 分开标明
+    score_str = ""
     if item.get("tmdb_rating"):
-        rating_parts.append(f"★ {float(item['tmdb_rating']):.1f}")
-    if item.get("douban_rating"):
-        rating_parts.append(f"豆 {float(item['douban_rating']):.1f}")
-    if item.get("bangumi_rating"):
-        rating_parts.append(f"BGM {float(item['bangumi_rating']):.1f}")
-    if not rating_parts and item.get("rating"):
-        rating_parts.append(f"★ {float(item['rating']):.1f}")
-    if year:
-        rating_parts.append(str(year))
-    meta_line = " · ".join(rating_parts) if rating_parts else (str(year) or "暂无评分")
+        score_str = f"★ {float(item['tmdb_rating']):.1f}"
+    elif item.get("douban_rating"):
+        score_str = f"豆 {float(item['douban_rating']):.1f}"
+    elif item.get("bangumi_rating"):
+        score_str = f"BGM {float(item['bangumi_rating']):.1f}"
+    elif item.get("rating"):
+        score_str = f"★ {float(item['rating']):.1f}"
 
-    source_feeds = item.get("source_feeds") or []
-    multi_badge = len(source_feeds) > 1
+    meta_parts = [p for p in (score_str, str(year) if year else "") if p]
+    if item.get("media_type") == "tv" and item.get("season"):
+        meta_parts.append(f"S{int(item['season']):02d}")
+    meta_line = " · ".join(meta_parts) if meta_parts else "暂无评分"
 
     href = item.get("mp_detail_path") or item.get("detail_url") or ""
     card_props: Dict[str, Any] = {
-        "rounded": "lg",
-        "elevation": 2,
-        "class": "h-100 d-flex flex-column overflow-hidden",
+        "variant": "flat",
+        "color": "transparent",
+        "class": "pa-0",
+        "style": "width: 126px; min-width: 126px; max-width: 126px; flex: 0 0 auto;",
     }
     if href:
         card_props["href"] = href
         if href.startswith("http"):
             card_props["target"] = "_blank"
 
-    chips: List[Dict[str, Any]] = [
-        {
-            "component": "VChip",
-            "props": {"size": "x-small", "color": status_color, "variant": "flat", "class": "mr-1"},
-            "text": status_text,
-        },
-        {
-            "component": "VChip",
-            "props": {"size": "x-small", "variant": "tonal", "class": "mr-1"},
-            "text": mtype_label,
-        },
-    ]
-    if multi_badge:
-        chips.append(
-            {
-                "component": "VChip",
-                "props": {"size": "x-small", "color": "teal", "variant": "tonal", "class": "mr-1"},
-                "text": "多榜",
-            }
-        )
-    if item.get("airing_status") == "airing":
-        chips.append(
-            {
-                "component": "VChip",
-                "props": {"size": "x-small", "color": "indigo", "variant": "tonal"},
-                "text": "在播",
-            }
-        )
-
-    poster_block: Dict[str, Any]
+    # 海报图（2:3 紧凑比例，圆角阴影）
     if poster:
-        poster_block = {
+        poster_inner: Dict[str, Any] = {
             "component": "VImg",
             "props": {
                 "src": poster,
-                "aspect-ratio": "2/3",
+                "width": 126,
+                "height": 189,
                 "cover": True,
                 "class": "bg-grey-darken-4",
                 "referrerpolicy": "no-referrer",
             },
         }
     else:
-        poster_block = {
+        poster_inner = {
             "component": "div",
             "props": {
-                "class": "d-flex align-center justify-center bg-grey-darken-3 text-caption text-medium-emphasis",
-                "style": "aspect-ratio: 2 / 3;",
+                "class": "d-flex align-center justify-center bg-grey-darken-3 text-caption text-medium-emphasis pa-2 text-center",
+                "style": "width: 126px; height: 189px;",
             },
-            "text": title[:12],
+            "text": title[:16],
         }
 
-    return {
-        "component": "VCol",
-        "props": {"cols": 6, "sm": 4, "md": 3, "lg": 2},
-        "content": [
+    poster_wrap: Dict[str, Any] = {
+        "component": "VCard",
+        "props": {
+            "rounded": "lg",
+            "elevation": 3,
+            "class": "overflow-hidden",
+            "style": "width: 126px; height: 189px; position: relative;",
+        },
+        "content": [poster_inner],
+    }
+
+    # 状态小标签：仅在「新增订阅 / 已存在 / 待确认 / 失败」或「多榜」时高亮，避免满屏重复灰标签
+    badge_chips: List[Dict[str, Any]] = []
+    if status in ("subscribed", "exists", "pending_confirm", "failed"):
+        badge_chips.append(
             {
-                "component": "VCard",
-                "props": card_props,
-                "content": [
-                    poster_block,
-                    {
-                        "component": "div",
-                        "props": {"class": "pa-2 flex-grow-1 d-flex flex-column justify-space-between"},
-                        "content": [
-                            {
-                                "component": "div",
-                                "content": [
-                                    {
-                                        "component": "div",
-                                        "props": {
-                                            "class": "text-body-2 font-weight-bold text-truncate",
-                                            "title": title,
-                                        },
-                                        "text": title,
-                                    },
-                                    {
-                                        "component": "div",
-                                        "props": {"class": "text-caption text-amber-darken-2 mt-1 text-truncate"},
-                                        "text": meta_line,
-                                    },
-                                ],
-                            },
-                            {
-                                "component": "div",
-                                "props": {"class": "mt-2 d-flex flex-wrap align-center"},
-                                "content": chips,
-                            },
-                        ],
-                    },
-                ],
+                "component": "VChip",
+                "props": {
+                    "size": "x-small",
+                    "color": status_color,
+                    "variant": "flat",
+                    "density": "compact",
+                    "class": "mr-1",
+                },
+                "text": status_text,
             }
+        )
+    if len(item.get("source_feeds") or []) > 1:
+        badge_chips.append(
+            {
+                "component": "VChip",
+                "props": {
+                    "size": "x-small",
+                    "color": "teal",
+                    "variant": "tonal",
+                    "density": "compact",
+                },
+                "text": "多榜",
+            }
+        )
+
+    footer_nodes: List[Dict[str, Any]] = [
+        {
+            "component": "div",
+            "props": {
+                "class": "text-body-2 font-weight-bold text-truncate mt-2",
+                "style": "font-size: 13px !important; line-height: 1.3;",
+                "title": title,
+            },
+            "text": title,
+        },
+        {
+            "component": "div",
+            "props": {
+                "class": "d-flex align-center justify-space-between mt-1",
+            },
+            "content": [
+                {
+                    "component": "span",
+                    "props": {
+                        "class": "text-caption text-amber-darken-2 text-truncate",
+                        "style": "font-size: 11px !important;",
+                    },
+                    "text": meta_line,
+                },
+                *(badge_chips[:1]),
+            ],
+        },
+    ]
+
+    return {
+        "component": "VCard",
+        "props": card_props,
+        "content": [
+            poster_wrap,
+            {
+                "component": "div",
+                "props": {"class": "px-1"},
+                "content": footer_nodes,
+            },
         ],
     }
 
@@ -195,26 +205,24 @@ def _build_feed_card(
     latest_record: Dict[str, Any],
     plugin_id: str,
 ) -> Dict[str, Any]:
+    """单榜单横向滚动海报行（类似 Netflix / Emby / MP 发现页）。"""
     src_label = SOURCE_LABELS.get(feed.source, feed.source)
     src_color = SOURCE_COLORS.get(feed.source, "primary")
     finished_at = latest_record.get("finished_at") or ""
     fetched = latest_record.get("fetched_count", 0)
     sub_cnt = latest_record.get("subscribed_count", 0)
-    ex_cnt = latest_record.get("exists_count", 0)
-    fail_cnt = latest_record.get("failed_count", 0)
     err_msg = latest_record.get("error") or ""
 
     meta_summary = (
-        f"{finished_at} · {fetched} 项 · 新增 {sub_cnt} · 已存在 {ex_cnt}"
-        + (f" · 失败 {fail_cnt}" if fail_cnt else "")
-        if finished_at
-        else "尚未刷新"
+        f"{fetched} 项" + (f" · 新增 {sub_cnt}" if sub_cnt else "") + f" · {finished_at[5:16]}"
+        if finished_at and len(finished_at) >= 16
+        else (f"{fetched} 项" if finished_at else "尚未刷新")
     )
 
     content_blocks: List[Dict[str, Any]] = [
         {
             "component": "div",
-            "props": {"class": "d-flex flex-wrap align-center justify-space-between mb-3"},
+            "props": {"class": "d-flex align-center justify-space-between mb-2"},
             "content": [
                 {
                     "component": "div",
@@ -222,12 +230,18 @@ def _build_feed_card(
                     "content": [
                         {
                             "component": "span",
-                            "props": {"class": "text-subtitle-1 font-weight-bold mr-2"},
+                            "props": {"class": "text-subtitle-2 font-weight-bold mr-2"},
                             "text": feed.name,
                         },
                         {
                             "component": "VChip",
-                            "props": {"size": "x-small", "color": src_color, "variant": "flat", "class": "mr-2"},
+                            "props": {
+                                "size": "x-small",
+                                "color": src_color,
+                                "variant": "tonal",
+                                "density": "compact",
+                                "class": "mr-2",
+                            },
                             "text": src_label,
                         },
                         {
@@ -242,7 +256,7 @@ def _build_feed_card(
                     "props": {
                         "size": "x-small",
                         "color": "primary",
-                        "variant": "tonal",
+                        "variant": "text",
                         "rounded": "pill",
                     },
                     "text": "刷新",
@@ -262,7 +276,7 @@ def _build_feed_card(
         content_blocks.append(
             {
                 "component": "VAlert",
-                "props": {"type": "error", "variant": "tonal", "density": "compact", "class": "mb-3"},
+                "props": {"type": "error", "variant": "tonal", "density": "compact", "class": "mb-2"},
                 "text": f"刷新失败：{err_msg}",
             }
         )
@@ -271,9 +285,15 @@ def _build_feed_card(
     if items:
         content_blocks.append(
             {
-                "component": "VRow",
-                "props": {"dense": True},
-                "content": [_build_item_card(it) for it in items[:12]],
+                "component": "div",
+                "props": {
+                    "style": (
+                        "display: flex; flex-wrap: nowrap; overflow-x: auto; "
+                        "gap: 12px; padding: 2px 2px 10px 2px; "
+                        "scrollbar-width: thin; -webkit-overflow-scrolling: touch;"
+                    ),
+                },
+                "content": [_build_item_card(it, idx + 1) for idx, it in enumerate(items[:20])],
             }
         )
     else:
@@ -281,13 +301,13 @@ def _build_feed_card(
             {
                 "component": "div",
                 "props": {"class": "text-caption text-medium-emphasis py-2"},
-                "text": "暂无海报数据，点击右侧「刷新」或顶部「一键刷新全部」拉取最新榜单。",
+                "text": "暂无海报，点击右侧「刷新」或顶部「一键刷新」拉取。",
             }
         )
 
     return {
-        "component": "VCard",
-        "props": {"variant": "tonal", "rounded": "lg", "class": "mb-3 pa-3"},
+        "component": "div",
+        "props": {"class": "mb-4"},
         "content": content_blocks,
     }
 
@@ -305,38 +325,14 @@ def _build_section_panel(
     total_skip = sum(feed_record_map.get(f.id, {}).get("exists_count", 0) for f in enabled_feeds)
     total_fail = sum(feed_record_map.get(f.id, {}).get("failed_count", 0) for f in enabled_feeds)
 
-    body: List[Dict[str, Any]] = [
-        {
-            "component": "div",
-            "props": {"class": "d-flex flex-wrap align-center justify-space-between mb-3"},
-            "content": [
-                {
-                    "component": "div",
-                    "props": {"class": "text-body-2 text-medium-emphasis"},
-                    "text": f"已启用 {len(enabled_feeds)} 个榜单 ｜ 新增 {total_sub} ｜ 跳过/已存在 {total_skip} ｜ 失败 {total_fail}",
-                },
-                {
-                    "component": "VBtn",
-                    "props": {"size": "small", "color": "primary", "variant": "flat"},
-                    "text": f"刷新{title}",
-                    "events": {
-                        "click": {
-                            "api": f"plugin/{plugin_id}/refresh_section?section={section_key}",
-                            "method": "post",
-                            "params": {"section": section_key},
-                        }
-                    },
-                },
-            ],
-        }
-    ]
+    body: List[Dict[str, Any]] = []
 
     if not enabled_feeds:
         body.append(
             {
                 "component": "VAlert",
                 "props": {"type": "info", "variant": "tonal", "density": "compact"},
-                "text": f"尚未启用任何{title}，请点击右上角插件设置开启。",
+                "text": f"尚未启用任何{title}，请点击右下角设置开启。",
             }
         )
     else:
@@ -351,7 +347,8 @@ def _build_section_panel(
         "content": [
             {
                 "component": "VExpansionPanelTitle",
-                "text": f"{title}（已启用 {len(enabled_feeds)} 个）",
+                "props": {"class": "font-weight-bold"},
+                "text": f"{title}（{len(enabled_feeds)}）",
             },
             {
                 "component": "VExpansionPanelText",
@@ -570,36 +567,46 @@ def build_page(
         )
 
     history_card = {
-        "component": "VCard",
-        "props": {"variant": "outlined", "class": "mt-4 pa-3"},
+        "component": "VExpansionPanels",
+        "props": {"class": "mt-3", "variant": "accordion"},
         "content": [
             {
-                "component": "div",
-                "props": {"class": "text-subtitle-2 font-weight-bold mb-2"},
-                "text": f"最近刷新记录（共保存 {len(history or [])} / 30 次）",
-            },
-            {
-                "component": "VTable",
-                "props": {"density": "compact"},
+                "component": "VExpansionPanel",
                 "content": [
                     {
-                        "component": "thead",
+                        "component": "VExpansionPanelTitle",
+                        "props": {"class": "text-body-2 text-medium-emphasis"},
+                        "text": f"最近刷新记录（{len(history or [])} / 30）",
+                    },
+                    {
+                        "component": "VExpansionPanelText",
                         "content": [
                             {
-                                "component": "tr",
+                                "component": "VTable",
+                                "props": {"density": "compact"},
                                 "content": [
-                                    {"component": "th", "text": "刷新时间"},
-                                    {"component": "th", "text": "榜单数"},
-                                    {"component": "th", "text": "新增订阅"},
-                                    {"component": "th", "text": "已存在/跳过"},
-                                    {"component": "th", "text": "失败"},
+                                    {
+                                        "component": "thead",
+                                        "content": [
+                                            {
+                                                "component": "tr",
+                                                "content": [
+                                                    {"component": "th", "text": "刷新时间"},
+                                                    {"component": "th", "text": "榜单数"},
+                                                    {"component": "th", "text": "新增订阅"},
+                                                    {"component": "th", "text": "已存在/跳过"},
+                                                    {"component": "th", "text": "失败"},
+                                                ],
+                                            }
+                                        ],
+                                    },
+                                    {"component": "tbody", "content": history_rows},
                                 ],
                             }
                         ],
                     },
-                    {"component": "tbody", "content": history_rows},
                 ],
-            },
+            }
         ],
     }
 
