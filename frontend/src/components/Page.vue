@@ -696,9 +696,7 @@ function openDetail(item) {
   } else {
     window.location.hash = hash
   }
-  if (!props.appPage) {
-    window.setTimeout(() => emit('close'), 40)
-  }
+  // 不主动关闭插件面板。这样从 MoviePilot 媒体详情返回时，仍能回到本插件页面。
 }
 
 function setRailRef(id, el) {
