@@ -4,6 +4,7 @@
 """
 
 import threading
+import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -176,6 +177,17 @@ class _MoviePilotV3Bridge:
             logger.warning(f"[榜单订阅助手] 检查订阅是否存在异常：{sanitize_log_text(str(exc))}")
             return False
 
+    def media_library_exists(self, recognized: Dict[str, Any]) -> bool:
+        """只检查媒体库，不把已有订阅误当成已入库。"""
+        mediainfo = recognized.get("_raw_mediainfo")
+        if not mediainfo:
+            return False
+        try:
+            return bool(self._media_chain.media_exists(mediainfo=mediainfo))
+        except Exception as exc:
+            logger.warning(f"[榜单订阅助手] 刷新媒体库状态异常：{sanitize_log_text(str(exc))}")
+            return False
+
     def add_subscribe(self, recognized: Dict[str, Any], item: RankingItem) -> Tuple[bool, str]:
         mtype = MediaType.TV if recognized.get("media_type") == "tv" else MediaType.MOVIE
         season = int(recognized["season"]) if (mtype == MediaType.TV and recognized.get("season")) else None
@@ -217,7 +229,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png"
-    plugin_version = "3.3.19"
+    plugin_version = "3.3.20"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -534,6 +546,7 @@ class RankingSubscribe(_PluginBase):
         feeds = build_effective_feeds(self._config)
         enabled_feeds = [f for f in feeds if f.enabled]
         latest = self.get_data(self._DATA_KEY_LATEST) or {}
+        self._sync_current_library_status(latest)
         history = self.get_data(self._DATA_KEY_HISTORY) or []
         subscription_history = self.get_data(self._DATA_KEY_SUBSCRIPTION_HISTORY) or []
         pending = self.get_data(self._DATA_KEY_PENDING) or []
@@ -590,6 +603,26 @@ class RankingSubscribe(_PluginBase):
             ],
         }
         return self._resp(True, "ok", data)
+
+    def _sync_current_library_status(self, latest: Dict[str, Any]) -> None:
+        """读取页面时短暂复核已订阅条目，避免媒体入库后仍显示旧状态。"""
+        now = time.monotonic()
+        if now - getattr(self, "_last_library_status_check", 0.0) < 20:
+            return
+        self._last_library_status_check = now
+        bridge = _MoviePilotV3Bridge(username=getattr(settings, "SUPERUSER", "admin") or "admin")
+        for feed in latest.get("feeds") or []:
+            for raw in feed.get("items") or []:
+                if raw.get("status") != "subscribed":
+                    continue
+                try:
+                    item = RankingItem(**{key: raw[key] for key in RankingItem.__dataclass_fields__ if key in raw})
+                    recognized = bridge.recognize(item)
+                    if recognized and bridge.media_library_exists(recognized):
+                        raw["status"] = "exists"
+                        raw["reason"] = "媒体库已存在"
+                except Exception as exc:
+                    logger.debug(f"[榜单订阅助手] 同步媒体库状态失败：{sanitize_log_text(str(exc))}")
 
     def api_presets(self) -> Dict[str, Any]:
         return self._resp(
