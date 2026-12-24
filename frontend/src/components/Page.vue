@@ -290,15 +290,6 @@
                     <!-- 右上角评分 -->
                     <span v-if="itemScore(item)" class="rs-score">★ {{ itemScore(item) }}</span>
 
-                    <!-- 已订阅 / 已存在标记 -->
-                    <span
-                      v-if="item.status === 'subscribed' || item.status === 'exists'"
-                      class="rs-check-badge"
-                      title="已订阅"
-                    >
-                      ✓
-                    </span>
-
                     <!-- 左下角状态 -->
                     <div class="rs-badges">
                       <span
@@ -1465,26 +1456,6 @@ onBeforeUnmount(() => {
   backdrop-filter: blur(4px);
 }
 
-.rs-check-badge {
-  position: absolute;
-  right: 7px;
-  bottom: 7px;
-  z-index: 3;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: 2px solid rgba(255, 255, 255, 0.9);
-  border-radius: 50%;
-  background: #10b981;
-  color: #fff;
-  font-size: 15px;
-  font-weight: 800;
-  line-height: 1;
-  box-shadow: 0 2px 8px rgba(6, 95, 70, 0.35);
-}
-
 .rs-badges {
   position: absolute;
   left: 7px;
@@ -1701,7 +1672,6 @@ html[data-theme="dark"] .rs-tab.is-active,
 body.dark .rs-tab.is-active { background: #252d3d; }
 
 /* 状态与轮播控件微调 */
-.rs-check-badge { width: 20px; height: 20px; right: 6px; bottom: 6px; border-width: 1.5px; font-size: 12px; }
 .rs-scroll-btn { font-family: Arial, sans-serif; font-size: 22px; line-height: 26px; padding: 0 0 3px; box-sizing: border-box; }
 .rs-calendar-card { background: linear-gradient(135deg, rgba(99, 102, 241, .035), transparent 58%); }
 .rs-calendar-summary { align-items: center; }
