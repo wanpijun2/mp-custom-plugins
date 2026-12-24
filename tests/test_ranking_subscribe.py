@@ -257,7 +257,7 @@ class TestRankingSubscribe(unittest.TestCase):
         # 检查跨榜去重记录了全部来源榜单
         douban_items = summary["feeds"][1]["items"]
         dune_douban = [i for i in douban_items if i["douban_id"] == "35295960"][0]
-        self.assertEqual(dune_douban["status"], "exists")
+        self.assertEqual(dune_douban["status"], "subscribed")
         self.assertIn("来自多个榜单", dune_douban["reason"])
         self.assertEqual(len(dune_douban["source_feeds"]), 2)
 

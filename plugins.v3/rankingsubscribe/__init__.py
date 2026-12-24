@@ -154,16 +154,10 @@ class _MoviePilotV3Bridge:
         }
 
     def subscribe_exists(self, recognized: Dict[str, Any], item: RankingItem) -> bool:
+        """仅检查 MoviePilot 订阅列表是否已存在，不把媒体库混入订阅判断。"""
         mediainfo = recognized.get("_raw_mediainfo")
         if not mediainfo:
             return False
-        # V3 的订阅存在判断只覆盖“订阅列表”。媒体已经入库时，订阅列表可能没有对应记录，
-        # 继续调用 add 会把已入库媒体重新加入订阅并触发“已完成订阅”通知，因此先查媒体库。
-        try:
-            if self.media_library_exists(recognized):
-                return True
-        except Exception as exc:
-            logger.warning(f"[榜单订阅助手] 检查媒体库是否存在异常：{sanitize_log_text(str(exc))}")
         meta = MetaInfo(title=recognized.get("title") or item.title)
         if recognized.get("media_type") == "tv":
             meta.type = MediaType.TV
@@ -178,7 +172,7 @@ class _MoviePilotV3Bridge:
             return False
 
     def media_library_exists(self, recognized: Dict[str, Any]) -> bool:
-        """只检查媒体库，不把已有订阅误当成已入库。"""
+        """按 MoviePilot V3 官方 ExistMediaInfo(type, seasons, server_type, server, itemid) 判断媒体库是否已入库。"""
         mediainfo = recognized.get("_raw_mediainfo")
         if not mediainfo:
             return False
@@ -186,18 +180,18 @@ class _MoviePilotV3Bridge:
             exist_info = self._media_chain.media_exists(mediainfo=mediainfo)
             if not exist_info:
                 return False
-            # MoviePilot 的媒体详情可以先有元数据，只有实际服务器/路径/季集信息
-            # 才代表流媒体库中确实有可用内容。
-            for attr in ("server", "path", "media_path", "file_path"):
-                if str(getattr(exist_info, attr, "") or "").strip():
-                    return True
-            files = getattr(exist_info, "files", None)
-            if isinstance(files, (list, tuple, set, dict)) and len(files) > 0:
-                return True
-            seasons = getattr(exist_info, "seasons", None)
-            if isinstance(seasons, dict):
-                return any(bool(episodes) for episodes in seasons.values())
-            return False
+            if recognized.get("media_type") == "tv":
+                seasons = getattr(exist_info, "seasons", None)
+                if isinstance(seasons, dict):
+                    season_num = recognized.get("season")
+                    if season_num and int(season_num) in seasons:
+                        return bool(seasons.get(int(season_num)))
+                    return any(bool(eps) for eps in seasons.values())
+            return bool(
+                getattr(exist_info, "itemid", None)
+                or getattr(exist_info, "server", None)
+                or getattr(exist_info, "server_type", None)
+            )
         except Exception as exc:
             logger.warning(f"[榜单订阅助手] 刷新媒体库状态异常：{sanitize_log_text(str(exc))}")
             return False
@@ -243,7 +237,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png"
-    plugin_version = "3.3.21"
+    plugin_version = "3.3.22"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -619,24 +613,95 @@ class RankingSubscribe(_PluginBase):
         return self._resp(True, "ok", data)
 
     def _sync_current_library_status(self, latest: Dict[str, Any]) -> None:
-        """读取页面时短暂复核已订阅条目，避免媒体入库后仍显示旧状态。"""
+        """打开页面时直接对照本地 MediaServerItem 与 Subscribe 表实时校准全部条目状态（毫秒级、零网络开销）。"""
+        feeds_data = latest.get("feeds") or []
+        if not feeds_data:
+            return
         now = time.monotonic()
-        if now - getattr(self, "_last_library_status_check", 0.0) < 20:
+        if now - getattr(self, "_last_library_status_check", 0.0) < 15:
             return
         self._last_library_status_check = now
-        bridge = _MoviePilotV3Bridge(username=getattr(settings, "SUPERUSER", "admin") or "admin")
-        for feed in latest.get("feeds") or []:
-            for raw in feed.get("items") or []:
-                if raw.get("status") != "subscribed":
-                    continue
-                try:
-                    item = RankingItem(**{key: raw[key] for key in RankingItem.__dataclass_fields__ if key in raw})
-                    recognized = bridge.recognize(item)
-                    if recognized and bridge.media_library_exists(recognized):
-                        raw["status"] = "exists"
-                        raw["reason"] = "媒体库已存在"
-                except Exception as exc:
-                    logger.debug(f"[榜单订阅助手] 同步媒体库状态失败：{sanitize_log_text(str(exc))}")
+
+        try:
+            from app.db import SessionFactory
+            from app.db.models.mediaserver import MediaServerItem
+            from app.db.models.subscribe import Subscribe
+        except Exception:
+            return
+
+        changed = False
+        try:
+            with SessionFactory() as db:
+                ms_rows = db.query(
+                    MediaServerItem.media_id,
+                    MediaServerItem.title,
+                    MediaServerItem.item_type,
+                ).all()
+                sub_rows = db.query(
+                    Subscribe.media_id,
+                    Subscribe.name,
+                    Subscribe.type,
+                    Subscribe.season,
+                ).all()
+
+            ms_ids = set()
+            ms_titles = set()
+            for mid, mtitle, mtype in ms_rows:
+                m_kind = "tv" if str(mtype or "") in ("电视剧", "TV", "tv", "Series") else "movie"
+                if mid:
+                    ms_ids.add((m_kind, str(mid)))
+                if mtitle:
+                    ms_titles.add((m_kind, str(mtitle).strip().lower()))
+
+            sub_ids = set()
+            sub_titles = set()
+            for sid, sname, stype, _season in sub_rows:
+                s_kind = "tv" if str(stype or "") in ("电视剧", "TV", "tv") else "movie"
+                if sid:
+                    sub_ids.add((s_kind, str(sid)))
+                if sname:
+                    sub_titles.add((s_kind, str(sname).strip().lower()))
+
+            for feed in feeds_data:
+                for raw in feed.get("items") or []:
+                    cur_status = raw.get("status")
+                    if cur_status not in ("exists", "subscribed", "skipped"):
+                        continue
+                    kind = "tv" if raw.get("media_type") == "tv" else "movie"
+                    cand_ids = [
+                        str(raw[k])
+                        for k in ("tmdb_id", "douban_id", "bangumi_id")
+                        if raw.get(k)
+                    ]
+                    title_key = str(raw.get("title") or "").strip().lower()
+
+                    in_lib = any((kind, cid) in ms_ids for cid in cand_ids) or (
+                        bool(title_key) and (kind, title_key) in ms_titles
+                    )
+                    in_sub = any((kind, cid) in sub_ids for cid in cand_ids) or (
+                        bool(title_key) and (kind, title_key) in sub_titles
+                    )
+
+                    if in_lib:
+                        new_status, new_reason = "exists", "媒体库已存在"
+                    elif in_sub:
+                        new_status, new_reason = "subscribed", "已在订阅列表中"
+                    else:
+                        new_status, new_reason = "skipped", "未订阅"
+
+                    if cur_status != new_status:
+                        raw["status"] = new_status
+                        raw["reason"] = new_reason
+                        changed = True
+        except Exception as exc:
+            logger.warning(f"[榜单订阅助手] 实时校准媒体库/订阅状态失败：{sanitize_log_text(str(exc))}")
+            return
+
+        if changed:
+            try:
+                self.save_data(self._DATA_KEY_LATEST, latest)
+            except Exception as exc:
+                logger.warning(f"[榜单订阅助手] 保存校准后的榜单状态失败：{sanitize_log_text(str(exc))}")
 
     def api_presets(self) -> Dict[str, Any]:
         return self._resp(
@@ -684,8 +749,10 @@ class RankingSubscribe(_PluginBase):
         recognized = bridge.recognize(item)
         if not recognized:
             return self._resp(False, f"未能识别《{title}》，请点击详情在 MoviePilot 中手动订阅")
+        if bridge.media_library_exists(recognized):
+            return self._resp(True, f"《{title}》已在媒体库中", {"status": "exists"})
         if bridge.subscribe_exists(recognized, item):
-            return self._resp(True, f"《{title}》已在订阅列表中", {"status": "exists"})
+            return self._resp(True, f"《{title}》已在订阅列表中", {"status": "subscribed"})
 
         ok, msg = bridge.add_subscribe(recognized, item)
         if not ok:

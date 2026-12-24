@@ -443,13 +443,13 @@ class RankingSyncService:
             record.filtered_count += 1
             return
 
-        # 3. 识别前先查跨榜单去重
+        # 3. 识别前先查跨榜单去重（继承原条目的真实状态，不强行标记为已入库）
         dup = self._find_duplicate(item, seen_map)
         if dup is not None:
             if feed.name not in dup.source_feeds:
                 dup.source_feeds.append(feed.name)
             item.source_feeds = list(dup.source_feeds)
-            item.status = "exists"
+            item.status = dup.status
             item.reason = f"来自多个榜单（已在「{dup.source_feeds[0]}」处理）"
             record.exists_count += 1
             return
@@ -510,13 +510,13 @@ class RankingSyncService:
             record.filtered_count += 1
             return
 
-        # 5. 识别后拿到了 TMDB/IMDb ID，再次做跨榜单去重
+        # 5. 识别后拿到了 TMDB/IMDb ID，再次做跨榜单去重（继承原条目的真实状态）
         dup2 = self._find_duplicate(item, seen_map)
         if dup2 is not None:
             if feed.name not in dup2.source_feeds:
                 dup2.source_feeds.append(feed.name)
             item.source_feeds = list(dup2.source_feeds)
-            item.status = "exists"
+            item.status = dup2.status
             item.reason = f"来自多个榜单（已在「{dup2.source_feeds[0]}」处理）"
             record.exists_count += 1
             return
@@ -525,10 +525,17 @@ class RankingSyncService:
         for k in item.dedup_keys():
             seen_map[k] = item
 
-        # 6. 检查 MoviePilot 现有订阅（防重复创建，也让仅展示模式正确显示已订阅勾选）
-        if self.bridge.subscribe_exists(recognized, item):
+        # 6. 严格区分「媒体库已入库」与「订阅列表已存在」
+        media_lib_fn = getattr(self.bridge, "media_library_exists", None)
+        if callable(media_lib_fn) and media_lib_fn(recognized):
             item.status = "exists"
-            item.reason = "已存在相同订阅"
+            item.reason = "媒体库已存在"
+            record.exists_count += 1
+            return
+
+        if self.bridge.subscribe_exists(recognized, item):
+            item.status = "subscribed"
+            item.reason = "已在订阅列表中"
             record.exists_count += 1
             return
 
