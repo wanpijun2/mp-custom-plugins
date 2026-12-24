@@ -130,9 +130,9 @@ def _parse_description_fields(
     plain = html.unescape(re.sub(r"<[^>]+>", " ", desc_html))
     plain = re.sub(r"\s+", " ", plain).strip()
 
-    # 分开解析 TMDB 评分与豆瓣评分（支持混合榜同时出现两个评分）
-    m_tmdb_score = re.search(r"TMDB\s*评分[：:\s⭐★]*([0-9]+(?:\.[0-9]+)?)", plain, re.I)
-    m_douban_score = re.search(r"豆瓣\s*评分[：:\s⭐★]*([0-9]+(?:\.[0-9]+)?)", plain, re.I)
+    # 分开解析 TMDB 评分与豆瓣评分（支持 "TMDB 7.8（123 票）" 与 "TMDB评分：7.8" 两种格式）
+    m_tmdb_score = re.search(r"TMDB\s*(?:评分)?[：:\s⭐★]*([0-9]+(?:\.[0-9]+)?)", plain, re.I)
+    m_douban_score = re.search(r"豆瓣\s*(?:评分)?[：:\s⭐★]*([0-9]+(?:\.[0-9]+)?)", plain, re.I)
     if m_tmdb_score:
         result["tmdb_rating"] = float(m_tmdb_score.group(1))
     if m_douban_score:

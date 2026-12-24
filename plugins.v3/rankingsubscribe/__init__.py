@@ -7,6 +7,11 @@ import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from apscheduler.triggers.cron import CronTrigger
+try:
+    from fastapi import Body
+except Exception:  # pragma: no cover
+    def Body(default: Any = None, **kwargs: Any) -> Any:
+        return default
 
 from app.chain.media import MediaChain
 from app.chain.subscribe import SubscribeChain
@@ -193,7 +198,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/jxxghp/MoviePilot-Plugins/main/icons/Douban_A.png"
-    plugin_version = "3.0.2"
+    plugin_version = "3.0.3"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -225,8 +230,9 @@ class RankingSubscribe(_PluginBase):
             self._schedule_enabled = bool(merged.get("schedule_enabled", True))
             self._cron = str(merged.get("cron") or DEFAULT_CRON).strip()
             self._notify = bool(merged.get("notify", True))
-            # 首次启用且尚无刷新缓存时，后台自动拉取一次以便仪表盘直接展示海报
-            if self._enabled and not self.get_data(self._DATA_KEY_LATEST):
+            # 首次启用且尚无缓存，或上次刷新存在失败项（如刚补填 RSS_TOKEN），后台自动拉取一次
+            prev_latest = self.get_data(self._DATA_KEY_LATEST) or {}
+            if self._enabled and (not prev_latest or prev_latest.get("failed_count", 0) > 0):
                 threading.Thread(target=self.run_scheduled_sync, daemon=True).start()
         except Exception as exc:
             logger.error(f"[榜单订阅助手] 初始化配置失败（已安全降级禁用）：{sanitize_log_text(str(exc))}")
@@ -416,22 +422,32 @@ class RankingSubscribe(_PluginBase):
             return {"success": False, "message": "当前没有已启用的榜单"}
         return self._execute_feeds(feeds, send_notify=True)
 
-    def api_refresh_section(self, section: str = "") -> Dict[str, Any]:
-        if section not in (SECTION_MOVIE, SECTION_TV, SECTION_BANGUMI):
-            return {"success": False, "message": f"不支持的分区：{section}"}
+    def api_refresh_section(
+        self,
+        section: str = "",
+        payload: Optional[Dict[str, Any]] = Body(default=None),
+    ) -> Dict[str, Any]:
+        sec = (section or (payload or {}).get("section") or "").strip()
+        if sec not in (SECTION_MOVIE, SECTION_TV, SECTION_BANGUMI):
+            return {"success": False, "message": f"不支持的分区：{sec}"}
         feeds = [
             f
             for f in build_effective_feeds(self._config)
-            if f.enabled and f.section == section
+            if f.enabled and f.section == sec
         ]
         if not feeds:
-            return {"success": False, "message": f"分区「{section}」下没有已启用的榜单"}
+            return {"success": False, "message": f"分区「{sec}」下没有已启用的榜单"}
         return self._execute_feeds(feeds, send_notify=True)
 
-    def api_refresh_feed(self, feed_id: str = "") -> Dict[str, Any]:
-        feeds = [f for f in build_effective_feeds(self._config) if f.id == feed_id]
+    def api_refresh_feed(
+        self,
+        feed_id: str = "",
+        payload: Optional[Dict[str, Any]] = Body(default=None),
+    ) -> Dict[str, Any]:
+        fid = (feed_id or (payload or {}).get("feed_id") or "").strip()
+        feeds = [f for f in build_effective_feeds(self._config) if f.id == fid]
         if not feeds:
-            return {"success": False, "message": f"未找到榜单：{feed_id}"}
+            return {"success": False, "message": f"未找到榜单：{fid}"}
         return self._execute_feeds(feeds, send_notify=False)
 
     def api_retry_failed(self) -> Dict[str, Any]:
@@ -446,9 +462,14 @@ class RankingSubscribe(_PluginBase):
         feeds = [f for f in build_effective_feeds(self._config) if f.id in failed_ids]
         return self._execute_feeds(feeds, send_notify=False)
 
-    def api_confirm_pending(self, primary_key: str = "") -> Dict[str, Any]:
+    def api_confirm_pending(
+        self,
+        primary_key: str = "",
+        payload: Optional[Dict[str, Any]] = Body(default=None),
+    ) -> Dict[str, Any]:
+        pk = (primary_key or (payload or {}).get("primary_key") or "").strip()
         pending = self.get_data(self._DATA_KEY_PENDING) or []
-        target = next((p for p in pending if p.get("primary_key") == primary_key), None)
+        target = next((p for p in pending if p.get("primary_key") == pk), None)
         if not target:
             return {"success": False, "message": "未找到对应的待确认项"}
 
@@ -461,14 +482,19 @@ class RankingSubscribe(_PluginBase):
 
         ok, msg = bridge.add_subscribe(recognized, item)
         if ok:
-            remaining = [p for p in pending if p.get("primary_key") != primary_key]
+            remaining = [p for p in pending if p.get("primary_key") != pk]
             self.save_data(self._DATA_KEY_PENDING, remaining)
             return {"success": True, "message": msg or "已手动确认并创建订阅"}
         return {"success": False, "message": msg or "订阅创建失败"}
 
-    def api_dismiss_pending(self, primary_key: str = "") -> Dict[str, Any]:
+    def api_dismiss_pending(
+        self,
+        primary_key: str = "",
+        payload: Optional[Dict[str, Any]] = Body(default=None),
+    ) -> Dict[str, Any]:
+        pk = (primary_key or (payload or {}).get("primary_key") or "").strip()
         pending = self.get_data(self._DATA_KEY_PENDING) or []
-        remaining = [p for p in pending if p.get("primary_key") != primary_key]
+        remaining = [p for p in pending if p.get("primary_key") != pk]
         self.save_data(self._DATA_KEY_PENDING, remaining)
         return {"success": True, "message": "已忽略该待确认项"}
 

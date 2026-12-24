@@ -248,7 +248,7 @@ def _build_feed_card(
                     "text": "刷新",
                     "events": {
                         "click": {
-                            "api": f"plugin/{plugin_id}/refresh_feed",
+                            "api": f"plugin/{plugin_id}/refresh_feed?feed_id={feed.id}",
                             "method": "post",
                             "params": {"feed_id": feed.id},
                         }
@@ -321,7 +321,7 @@ def _build_section_panel(
                     "text": f"刷新{title}",
                     "events": {
                         "click": {
-                            "api": f"plugin/{plugin_id}/refresh_section",
+                            "api": f"plugin/{plugin_id}/refresh_section?section={section_key}",
                             "method": "post",
                             "params": {"section": section_key},
                         }
@@ -496,7 +496,7 @@ def build_page(
                             "text": "确认订阅",
                             "events": {
                                 "click": {
-                                    "api": f"plugin/{plugin_id}/confirm_pending",
+                                    "api": f"plugin/{plugin_id}/confirm_pending?primary_key={entry.get('primary_key', '')}",
                                     "method": "post",
                                     "params": {"primary_key": entry.get("primary_key", "")},
                                 }
@@ -508,7 +508,7 @@ def build_page(
                             "text": "忽略",
                             "events": {
                                 "click": {
-                                    "api": f"plugin/{plugin_id}/dismiss_pending",
+                                    "api": f"plugin/{plugin_id}/dismiss_pending?primary_key={entry.get('primary_key', '')}",
                                     "method": "post",
                                     "params": {"primary_key": entry.get("primary_key", "")},
                                 }
