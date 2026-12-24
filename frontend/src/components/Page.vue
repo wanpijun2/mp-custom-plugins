@@ -1,5 +1,5 @@
 <template>
-  <div class="rs-root" :class="{ 'rs-root--full': appPage, 'rs-root--detail-hidden': detailActive, 'rs-root--dark': darkTheme }">
+  <div class="rs-root" :class="{ 'rs-root--full': appPage, 'rs-root--dark': darkTheme }">
     <!-- 顶部命令栏 -->
     <header class="rs-header">
       <div class="rs-header-left">
@@ -469,11 +469,6 @@ const props = defineProps({
 const emit = defineEmits(['close', 'switch'])
 
 const activeTab = ref('overview')
-const detailActive = ref(false)
-let detailOverlay = null
-let detailOverlayStyles = null
-let detailScrollStyles = null
-let detailScrollBlockedClass = false
 const activeSource = ref('all')
 const searchQuery = ref('')
 const loading = ref(false)
@@ -736,75 +731,15 @@ function openDetail(item) {
     const source = { tmdb: 'themoviedb', douban: 'douban', bangumi: 'bangumi' }[legacy[2].toLowerCase()]
     hash = hash.replace(legacy[0], `${legacy[1]}media_source=${source}&media_id=${legacy[3]}`)
   }
-  // 先切换 MP 主路由，再关闭弹窗，避免关闭事件抢先销毁路由跳转。
+  // 弹窗模式下正常关闭弹窗再跳转，彻底避免隐藏 overlay 导致的中间白线与滚动锁残留；
+  // 左侧导航全页模式（appPage=true）直接跳转，点浏览器返回即可直达本全页。
+  if (!props.appPage) {
+    emit('close')
+  }
   if (window.location.hash === hash) {
     window.dispatchEvent(new HashChangeEvent('hashchange'))
   } else {
-    detailActive.value = true
-    setDetailOverlayHidden(true)
     window.location.hash = hash
-  }
-  if (window.location.hash === hash) {
-    detailActive.value = true
-    setDetailOverlayHidden(true)
-  }
-}
-
-function handleRouteChange() {
-  if (!window.location.hash.startsWith('#/media')) {
-    detailActive.value = false
-    setDetailOverlayHidden(false)
-  }
-}
-
-function setDetailOverlayHidden(hidden) {
-  if (!detailOverlay) {
-    const root = document.querySelector('.rs-root')
-    detailOverlay = root?.closest('.v-overlay') || root?.closest('[role="dialog"]')
-  }
-  if (hidden) {
-    if (detailOverlay && !detailOverlayStyles) {
-      detailOverlayStyles = {
-        visibility: detailOverlay.style.visibility,
-        pointerEvents: detailOverlay.style.pointerEvents,
-      }
-    }
-    if (detailOverlay) {
-      detailOverlay.style.visibility = 'hidden'
-      detailOverlay.style.pointerEvents = 'none'
-    }
-    if (!detailScrollStyles) {
-      detailScrollStyles = {
-        htmlOverflow: document.documentElement.style.overflow,
-        bodyOverflow: document.body.style.overflow,
-        bodyPaddingRight: document.body.style.paddingRight,
-      }
-      // Vuetify 用这个 class 和 CSS 把 body 固定住。仅改 inline overflow 不会解除锁定。
-      detailScrollBlockedClass = document.documentElement.classList.contains('v-overlay-scroll-blocked')
-      if (detailScrollBlockedClass) {
-        document.documentElement.classList.remove('v-overlay-scroll-blocked')
-      }
-    }
-    // MoviePilot 的弹窗会锁定 body 滚动，进入媒体详情时需要释放这个锁。
-    document.documentElement.style.overflow = 'auto'
-    document.body.style.overflow = 'auto'
-    document.body.style.paddingRight = ''
-  } else {
-    if (detailOverlay && detailOverlayStyles) {
-      detailOverlay.style.visibility = detailOverlayStyles.visibility
-      detailOverlay.style.pointerEvents = detailOverlayStyles.pointerEvents
-      detailOverlayStyles = null
-    }
-    if (detailScrollStyles) {
-      document.documentElement.style.overflow = detailScrollStyles.htmlOverflow
-      document.body.style.overflow = detailScrollStyles.bodyOverflow
-      document.body.style.paddingRight = detailScrollStyles.bodyPaddingRight
-      if (detailScrollBlockedClass) {
-        document.documentElement.classList.add('v-overlay-scroll-blocked')
-      }
-      detailScrollBlockedClass = false
-      detailScrollStyles = null
-    }
   }
 }
 
@@ -891,15 +826,12 @@ onMounted(() => {
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-scheme'] })
   themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-scheme'] })
   fetchState(false)
-  window.addEventListener('hashchange', handleRouteChange)
 })
 
 onBeforeUnmount(() => {
   themeObserver?.disconnect()
   stopPolling()
   clearTimeout(toastTimer)
-  window.removeEventListener('hashchange', handleRouteChange)
-  setDetailOverlayHidden(false)
 })
 </script>
 
@@ -924,9 +856,6 @@ onBeforeUnmount(() => {
   margin: 0 auto;
   padding: 20px 26px 40px;
   background: transparent;
-}
-.rs-root--detail-hidden {
-  display: none !important;
 }
 
 .rs-header {
