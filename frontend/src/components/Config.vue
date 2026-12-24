@@ -11,19 +11,18 @@
       </div>
     </div>
 
-    <div class="rsc-tabs">
-      <button
-        v-for="t in tabList"
-        :key="t.key"
-        class="rsc-tab"
-        :class="{ 'is-active': tab === t.key }"
-        @click="tab = t.key"
-      >
-        {{ t.label }}
-      </button>
-    </div>
-
-    <div class="rsc-content">
+    <div class="rsc-layout">
+      <aside class="rsc-sidebar">
+        <div class="rsc-sidebar-title">插件设置</div>
+        <button v-for="t in tabList" :key="t.key" class="rsc-nav-item" :class="{ 'is-active': tab === t.key }" @click="tab = t.key">
+          <span class="rsc-nav-icon">{{ t.key === 'basic' ? '⚙' : t.key === 'movie' ? '▣' : t.key === 'tv' ? '◈' : '◉' }}</span>
+          <span class="rsc-nav-copy"><strong>{{ t.label }}</strong><small>{{ t.key === 'basic' ? '通用参数与刷新计划' : t.key === 'movie' ? '电影榜单选择' : t.key === 'tv' ? '剧集、动漫与综艺' : 'BangumiTV 官方榜单' }}</small></span>
+        </button>
+        <div class="rsc-sidebar-note"><strong>配置提示</strong><span>选择榜单后点击保存，下一次刷新时生效。</span></div>
+      </aside>
+      <main class="rsc-main">
+        <div class="rsc-section-head"><div><h4>{{ tabList.find(item => item.key === tab)?.label }}</h4><p>{{ tab === 'basic' ? '连接 Worker 并设置刷新与筛选规则' : '选择需要加入订阅助手的榜单' }}</p></div></div>
+        <div class="rsc-content">
       <!-- Tab 1: 基础与 Worker 凭证 -->
       <div v-if="tab === 'basic'" class="rsc-grid">
         <label class="rsc-switch">
@@ -163,9 +162,11 @@
       </div>
     </div>
 
-    <div class="rsc-footer">
+        <div class="rsc-footer">
       <button class="rsc-btn rsc-btn--ghost" @click="emit('close')">取消</button>
       <button class="rsc-btn rsc-btn--primary" @click="handleSave">保存配置</button>
+        </div>
+      </main>
     </div>
   </div>
 </template>
@@ -286,35 +287,29 @@ onMounted(() => {
 .rsc-sub { margin: 3px 0 0; font-size: 12px; color: var(--rs-muted); }
 .rsc-header-ops { display: flex; gap: 8px; align-items: center; }
 
-.rsc-tabs {
-  display: flex;
-  gap: 6px;
-  margin: 14px 0 16px;
-  background: var(--rs-soft);
-  padding: 4px;
-  border-radius: 10px;
-  width: fit-content;
-}
-
-.rsc-tab {
-  border: none;
-  background: transparent;
-  color: var(--rs-muted);
-  font-size: 13px;
-  font-weight: 600;
-  padding: 6px 14px;
-  border-radius: 8px;
-  cursor: pointer;
-}
-.rsc-tab.is-active {
-  background: var(--rs-bg);
-  color: var(--rs-fg);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
-}
+.rsc-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px; padding-top: 18px; }
+.rsc-sidebar { border-right: 1px solid var(--rs-border); padding: 4px 18px 0 0; display: flex; flex-direction: column; min-width: 0; }
+.rsc-sidebar-title { font-size: 14px; font-weight: 700; margin: 0 10px 14px; }
+.rsc-nav-item { display: flex; align-items: center; gap: 11px; width: 100%; border: 0; background: transparent; color: var(--rs-fg); text-align: left; border-radius: 12px; padding: 11px 12px; cursor: pointer; }
+.rsc-nav-item + .rsc-nav-item { margin-top: 5px; }
+.rsc-nav-item:hover { background: var(--rs-soft); }
+.rsc-nav-item.is-active { background: color-mix(in srgb, var(--rs-primary) 16%, var(--rs-bg)); color: var(--rs-primary); }
+.rsc-nav-icon { width: 25px; text-align: center; font-size: 18px; line-height: 1; opacity: .8; }
+.rsc-nav-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.rsc-nav-copy strong { font-size: 13px; line-height: 1.3; }
+.rsc-nav-copy small { color: var(--rs-muted); font-size: 10px; white-space: nowrap; }
+.rsc-sidebar-note { margin: auto 10px 4px; padding: 12px; border: 1px solid var(--rs-border); border-radius: 12px; display: flex; flex-direction: column; gap: 5px; }
+.rsc-sidebar-note strong { font-size: 12px; }
+.rsc-sidebar-note span { color: var(--rs-muted); font-size: 10px; line-height: 1.45; }
+.rsc-main { min-width: 0; display: flex; flex-direction: column; }
+.rsc-section-head { display: flex; align-items: center; margin: 2px 0 12px; }
+.rsc-section-head h4 { margin: 0; font-size: 18px; }
+.rsc-section-head p { margin: 4px 0 0; color: var(--rs-muted); font-size: 12px; }
 
 .rsc-content {
   /* 各分类内容量不同，固定可视高度，切换时弹窗不再上下跳动。 */
-  height: clamp(420px, 60vh, 560px);
+  height: 520px;
+  max-height: calc(100vh - 260px);
   box-sizing: border-box;
   overflow-y: auto;
   padding: 2px 4px 4px 0;
@@ -369,7 +364,7 @@ onMounted(() => {
 
 .rsc-check-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   align-content: start;
 }
@@ -424,11 +419,21 @@ onMounted(() => {
 .rsc-btn--icon { width: 32px; height: 32px; padding: 0; border-radius: 50%; background: transparent; color: var(--rs-muted); }
 
 @media (max-width: 900px) {
+  .rsc-layout { grid-template-columns: 180px minmax(0, 1fr); gap: 16px; }
   .rsc-check-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (min-width: 901px) and (max-width: 1200px) {
+  .rsc-check-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (max-width: 560px) {
   .rsc-root { padding: 14px; }
+  .rsc-layout { display: block; }
+  .rsc-sidebar { border-right: 0; padding: 0; margin-bottom: 14px; }
+  .rsc-sidebar-title, .rsc-sidebar-note { display: none; }
+  .rsc-nav-item { display: none; }
+  .rsc-nav-item.is-active { display: flex; }
   .rsc-check-grid { grid-template-columns: 1fr; }
   .rsc-content { height: clamp(380px, 58vh, 520px); }
 }
