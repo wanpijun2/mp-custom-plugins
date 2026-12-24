@@ -447,6 +447,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
+const BUILD_VERSION = '3.3.14'
+
 const props = defineProps({
   api: { type: [Object, Function], required: true },
   initialConfig: { type: Object, default: () => ({}) },
@@ -593,6 +595,14 @@ async function fetchState(silent = false) {
   try {
     const res = await props.api.get('plugin/RankingSubscribe/state')
     const d = unwrapData(res)
+    if (d?.build_version && String(d.build_version) !== BUILD_VERSION) {
+      const reloadKey = `ranking-subscribe-reloaded-${d.build_version}`
+      if (sessionStorage.getItem(reloadKey) !== '1') {
+        sessionStorage.setItem(reloadKey, '1')
+        window.location.reload()
+        return
+      }
+    }
     if (d && d.sections) {
       state.refreshing = !!d.refreshing
       state.enabled = !!d.enabled
