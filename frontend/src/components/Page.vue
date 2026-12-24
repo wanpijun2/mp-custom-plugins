@@ -435,6 +435,8 @@ const emit = defineEmits(['close', 'switch'])
 
 const activeTab = ref('overview')
 const detailActive = ref(false)
+let detailOverlay = null
+let detailOverlayStyles = null
 const activeSource = ref('all')
 const searchQuery = ref('')
 const loading = ref(false)
@@ -702,14 +704,41 @@ function openDetail(item) {
     window.dispatchEvent(new HashChangeEvent('hashchange'))
   } else {
     detailActive.value = true
+    setDetailOverlayHidden(true)
     window.location.hash = hash
   }
-  if (window.location.hash === hash) detailActive.value = true
+  if (window.location.hash === hash) {
+    detailActive.value = true
+    setDetailOverlayHidden(true)
+  }
 }
 
 function handleRouteChange() {
   if (!window.location.hash.startsWith('#/media')) {
     detailActive.value = false
+    setDetailOverlayHidden(false)
+  }
+}
+
+function setDetailOverlayHidden(hidden) {
+  if (!detailOverlay) {
+    const root = document.querySelector('.rs-root')
+    detailOverlay = root?.closest('.v-overlay') || root?.closest('[role="dialog"]')
+  }
+  if (!detailOverlay) return
+  if (hidden) {
+    if (!detailOverlayStyles) {
+      detailOverlayStyles = {
+        visibility: detailOverlay.style.visibility,
+        pointerEvents: detailOverlay.style.pointerEvents,
+      }
+    }
+    detailOverlay.style.visibility = 'hidden'
+    detailOverlay.style.pointerEvents = 'none'
+  } else if (detailOverlayStyles) {
+    detailOverlay.style.visibility = detailOverlayStyles.visibility
+    detailOverlay.style.pointerEvents = detailOverlayStyles.pointerEvents
+    detailOverlayStyles = null
   }
 }
 
@@ -799,6 +828,7 @@ onBeforeUnmount(() => {
   stopPolling()
   clearTimeout(toastTimer)
   window.removeEventListener('hashchange', handleRouteChange)
+  setDetailOverlayHidden(false)
 })
 </script>
 
