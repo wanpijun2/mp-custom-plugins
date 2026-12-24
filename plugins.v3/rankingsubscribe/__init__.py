@@ -4,11 +4,13 @@
 """
 
 import json
+import re
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 from apscheduler.triggers.cron import CronTrigger
 try:
@@ -43,6 +45,19 @@ from .service import (
     format_summary_notification,
 )
 from .ui import _resolve_poster_url, build_form
+
+
+_SEASON_SUFFIX_RE = re.compile(
+    r"(?:\s*(?:第\s*[一二三四五六七八九十百0-9]+\s*季|Season\s*\d+|S\d{1,2}))+\s*$",
+    re.IGNORECASE,
+)
+
+
+def _strip_season_title(title: str) -> str:
+    """去掉剧集标题末尾的“第二季 / 第2季 / S02 / Season 2”等季号后缀，用于 TMDB 反查与订阅对齐。"""
+    raw = str(title or "").strip()
+    cleaned = _SEASON_SUFFIX_RE.sub("", raw).strip()
+    return cleaned or raw
 
 
 def _resolve_federation_assets_path() -> str:
@@ -123,16 +138,35 @@ class _MoviePilotV3Bridge:
         douban_id = getattr(mediainfo, "douban_id", None)
         bangumi_id = getattr(mediainfo, "bangumi_id", None)
 
+        # 豆瓣 / Bangumi 条目（尤其是多季剧集）通常不含 tmdb_id，导致详情页没有“季/集数”列表；
+        # 仿照 DoubanCenter 做法，用去季号后的干净标题反查一次 TMDB ID 以获得完整季集视图。
+        if not tmdb_id:
+            clean_title = _strip_season_title(getattr(mediainfo, "title", None) or item.title)
+            try:
+                tmdb_meta = MetaInfo(title=clean_title)
+                tmdb_meta.type = mtype
+                if rec_type == "movie" and (getattr(mediainfo, "year", None) or item.year):
+                    tmdb_meta.year = str(getattr(mediainfo, "year", None) or item.year)
+                tmdb_info = self._media_chain.recognize_by_meta(
+                    metainfo=tmdb_meta,
+                    mtype=mtype,
+                    media_source=MediaSource.TMDB,
+                )
+                if tmdb_info and getattr(tmdb_info, "tmdb_id", None):
+                    tmdb_id = getattr(tmdb_info, "tmdb_id")
+            except Exception as exc:
+                logger.debug(f"[榜单订阅助手] 反查 TMDB ID 失败（{clean_title}）：{sanitize_log_text(str(exc))}")
+
         mp_detail = ""
-        title_q = getattr(mediainfo, "title", None) or item.title
+        title_q = _strip_season_title(getattr(mediainfo, "title", None) or item.title) if (tmdb_id and rec_type == "tv") else (getattr(mediainfo, "title", None) or item.title)
         year_q = str(getattr(mediainfo, "year", "") or item.year)
         type_q = "电视剧" if rec_type == "tv" else "电影"
         if tmdb_id:
-            mp_detail = f"#/media?media_source=themoviedb&media_id={tmdb_id}&title={title_q}&year={year_q}&type={type_q}"
+            mp_detail = f"#/media?media_source=themoviedb&media_id={tmdb_id}&title={quote(title_q)}&year={quote(year_q)}&type={quote(type_q)}"
         elif douban_id:
-            mp_detail = f"#/media?media_source=douban&media_id={douban_id}&title={title_q}&year={year_q}&type={type_q}"
+            mp_detail = f"#/media?media_source=douban&media_id={douban_id}&title={quote(title_q)}&year={quote(year_q)}&type={quote(type_q)}"
         elif bangumi_id:
-            mp_detail = f"#/media?media_source=bangumi&media_id={bangumi_id}&title={title_q}&year={year_q}&type={type_q}"
+            mp_detail = f"#/media?media_source=bangumi&media_id={bangumi_id}&title={quote(title_q)}&year={quote(year_q)}&type={quote(type_q)}"
 
         season = item.season
         if rec_type == "tv" and not season:
@@ -254,7 +288,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe.svg"
-    plugin_version = "3.4.0"
+    plugin_version = "3.4.1"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -656,28 +690,38 @@ class RankingSubscribe(_PluginBase):
                 ).all()
                 sub_rows = db.query(
                     Subscribe.media_id,
+                    Subscribe.media_source,
                     Subscribe.name,
                     Subscribe.type,
                     Subscribe.season,
                 ).all()
 
             ms_ids = set()
-            ms_titles = set()
+            ms_title_to_tmdb: Dict[Tuple[str, str], str] = {}
             for mid, mtitle, mtype in ms_rows:
                 m_kind = "tv" if str(mtype or "") in ("电视剧", "TV", "tv", "Series") else "movie"
-                if mid:
-                    ms_ids.add((m_kind, str(mid)))
+                mid_s = str(mid or "").strip()
+                if mid_s:
+                    ms_ids.add((m_kind, mid_s))
                 if mtitle:
-                    ms_titles.add((m_kind, str(mtitle).strip().lower()))
+                    tk_full = str(mtitle).strip().lower()
+                    tk_base = _strip_season_title(str(mtitle)).lower()
+                    ms_title_to_tmdb[(m_kind, tk_full)] = mid_s
+                    ms_title_to_tmdb.setdefault((m_kind, tk_base), mid_s)
 
             sub_ids = set()
-            sub_titles = set()
-            for sid, sname, stype, _season in sub_rows:
+            sub_title_to_tmdb: Dict[Tuple[str, str], str] = {}
+            for sid, ssource, sname, stype, _season in sub_rows:
                 s_kind = "tv" if str(stype or "") in ("电视剧", "TV", "tv") else "movie"
-                if sid:
-                    sub_ids.add((s_kind, str(sid)))
+                sid_s = str(sid or "").strip()
+                is_tmdb = str(ssource or "").lower() in ("themoviedb", "tmdb") and sid_s.isdigit()
+                if sid_s:
+                    sub_ids.add((s_kind, sid_s))
                 if sname:
-                    sub_titles.add((s_kind, str(sname).strip().lower()))
+                    tk_full = str(sname).strip().lower()
+                    tk_base = _strip_season_title(str(sname)).lower()
+                    sub_title_to_tmdb[(s_kind, tk_full)] = sid_s if is_tmdb else ""
+                    sub_title_to_tmdb.setdefault((s_kind, tk_base), sid_s if is_tmdb else "")
 
             for feed in feeds_data:
                 for raw in feed.get("items") or []:
@@ -690,14 +734,40 @@ class RankingSubscribe(_PluginBase):
                         for k in ("tmdb_id", "douban_id", "bangumi_id")
                         if raw.get(k)
                     ]
-                    title_key = str(raw.get("title") or "").strip().lower()
+                    raw_title = str(raw.get("title") or "").strip()
+                    title_full = raw_title.lower()
+                    title_base = _strip_season_title(raw_title).lower()
 
-                    in_lib = any((kind, cid) in ms_ids for cid in cand_ids) or (
-                        bool(title_key) and (kind, title_key) in ms_titles
+                    in_lib = (
+                        any((kind, cid) in ms_ids for cid in cand_ids)
+                        or (bool(title_full) and (kind, title_full) in ms_title_to_tmdb)
+                        or (bool(title_base) and (kind, title_base) in ms_title_to_tmdb)
                     )
-                    in_sub = any((kind, cid) in sub_ids for cid in cand_ids) or (
-                        bool(title_key) and (kind, title_key) in sub_titles
+                    in_sub = (
+                        any((kind, cid) in sub_ids for cid in cand_ids)
+                        or (bool(title_full) and (kind, title_full) in sub_title_to_tmdb)
+                        or (bool(title_base) and (kind, title_base) in sub_title_to_tmdb)
                     )
+
+                    # 若老缓存缺少 tmdb_id，但订阅表/媒体库匹配到了 TMDB ID，顺手升级详情链接为 TMDB 源
+                    if not raw.get("tmdb_id"):
+                        matched_tmdb = (
+                            sub_title_to_tmdb.get((kind, title_full))
+                            or sub_title_to_tmdb.get((kind, title_base))
+                            or ms_title_to_tmdb.get((kind, title_full))
+                            or ms_title_to_tmdb.get((kind, title_base))
+                            or ""
+                        )
+                        if matched_tmdb and matched_tmdb.isdigit():
+                            raw["tmdb_id"] = matched_tmdb
+                            type_cn = "电视剧" if kind == "tv" else "电影"
+                            clean_t = _strip_season_title(raw_title) if kind == "tv" else raw_title
+                            yr = str(raw.get("year") or "")
+                            raw["mp_detail_path"] = (
+                                f"#/media?media_source=themoviedb&media_id={matched_tmdb}"
+                                f"&title={quote(clean_t)}&year={quote(yr)}&type={quote(type_cn)}"
+                            )
+                            changed = True
 
                     if in_lib:
                         new_status, new_reason = "exists", "媒体库已存在"
