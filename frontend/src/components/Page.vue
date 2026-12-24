@@ -448,6 +448,7 @@ const activeTab = ref('overview')
 const detailActive = ref(false)
 let detailOverlay = null
 let detailOverlayStyles = null
+let detailScrollStyles = null
 const activeSource = ref('all')
 const searchQuery = ref('')
 const loading = ref(false)
@@ -736,20 +737,40 @@ function setDetailOverlayHidden(hidden) {
     const root = document.querySelector('.rs-root')
     detailOverlay = root?.closest('.v-overlay') || root?.closest('[role="dialog"]')
   }
-  if (!detailOverlay) return
   if (hidden) {
-    if (!detailOverlayStyles) {
+    if (detailOverlay && !detailOverlayStyles) {
       detailOverlayStyles = {
         visibility: detailOverlay.style.visibility,
         pointerEvents: detailOverlay.style.pointerEvents,
       }
     }
-    detailOverlay.style.visibility = 'hidden'
-    detailOverlay.style.pointerEvents = 'none'
-  } else if (detailOverlayStyles) {
-    detailOverlay.style.visibility = detailOverlayStyles.visibility
-    detailOverlay.style.pointerEvents = detailOverlayStyles.pointerEvents
-    detailOverlayStyles = null
+    if (detailOverlay) {
+      detailOverlay.style.visibility = 'hidden'
+      detailOverlay.style.pointerEvents = 'none'
+    }
+    if (!detailScrollStyles) {
+      detailScrollStyles = {
+        htmlOverflow: document.documentElement.style.overflow,
+        bodyOverflow: document.body.style.overflow,
+        bodyPaddingRight: document.body.style.paddingRight,
+      }
+    }
+    // MoviePilot 的弹窗会锁定 body 滚动，进入媒体详情时需要释放这个锁。
+    document.documentElement.style.overflow = 'auto'
+    document.body.style.overflow = 'auto'
+    document.body.style.paddingRight = ''
+  } else {
+    if (detailOverlay && detailOverlayStyles) {
+      detailOverlay.style.visibility = detailOverlayStyles.visibility
+      detailOverlay.style.pointerEvents = detailOverlayStyles.pointerEvents
+      detailOverlayStyles = null
+    }
+    if (detailScrollStyles) {
+      document.documentElement.style.overflow = detailScrollStyles.htmlOverflow
+      document.body.style.overflow = detailScrollStyles.bodyOverflow
+      document.body.style.paddingRight = detailScrollStyles.bodyPaddingRight
+      detailScrollStyles = null
+    }
   }
 }
 
