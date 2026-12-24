@@ -22,8 +22,19 @@ function cleanArtifacts() {
       // remoteEntry 位于插件自己的 dist/assets 目录，改为相对路径才能在 MP 中稳定加载。
       const remoteEntry = resolve(outDir, 'assets/remoteEntry.js')
       if (existsSync(remoteEntry)) {
-        const source = readFileSync(remoteEntry, 'utf8')
-        writeFileSync(remoteEntry, source.replace("_='/'", "_='./'"), 'utf8')
+        let source = readFileSync(remoteEntry, 'utf8')
+        // 联邦入口会异步插入 CSS。MP 立即挂载组件时，JS 可能先于 CSS 完成，
+        // 更新后首次打开就会短暂出现无样式页面。让 remoteEntry 在导出模块前
+        // 等待本次构建生成的 CSS 完成加载，避免裸页面和海报原尺寸闪现。
+        source = source.replace("_='/'", "_='./'")
+        const cssFiles = [...source.matchAll(/[A-Za-z0-9_-]+\.css/g)].map(match => match[0])
+        const uniqueCssFiles = [...new Set(cssFiles)]
+        if (uniqueCssFiles.length > 0 && !source.includes('__rankingSubscribeCssReady')) {
+          const cssList = JSON.stringify(uniqueCssFiles)
+          const preload = `const __rankingSubscribeCssReady=(()=>{const e=${cssList};return Promise.all(e.map(t=>new Promise(r=>{const n=document.createElement('link');n.rel='stylesheet';n.href=new URL('./'+t,import.meta.url).href;n.onload=()=>r();n.onerror=()=>r();document.head.appendChild(n)})))})();await __rankingSubscribeCssReady;`
+          source = source.replace('const y={},', `${preload}const y={},`)
+        }
+        writeFileSync(remoteEntry, source, 'utf8')
       }
     },
   }
@@ -54,7 +65,7 @@ export default defineConfig({
     emptyOutDir: true,
     target: 'esnext',
     minify: true,
-    cssCodeSplit: true,
+    cssCodeSplit: false,
   },
   css: {
     postcss: {
