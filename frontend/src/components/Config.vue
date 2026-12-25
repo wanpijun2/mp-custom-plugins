@@ -3,7 +3,7 @@
     <div class="rsc-header">
       <div>
         <h3 class="rsc-title">榜单订阅助手 · 配置</h3>
-        <p class="rsc-sub">配置 RSS Worker 域名、私人令牌、定时计划与启用的榜单范围</p>
+        <p class="rsc-sub">配置 RSS Worker 域名、私人令牌、定时计划与各数据源启用的榜单</p>
       </div>
       <div class="rsc-header-ops">
         <button class="rsc-btn rsc-btn--ghost" @click="emit('switch')">返回海报页</button>
@@ -13,186 +13,315 @@
 
     <div class="rsc-layout">
       <aside class="rsc-sidebar">
-        <div class="rsc-sidebar-title">插件设置</div>
-        <button v-for="t in tabList" :key="t.key" class="rsc-nav-item" :class="{ 'is-active': tab === t.key }" @click="tab = t.key">
-          <span class="rsc-nav-icon">{{ t.key === 'overview' ? '▦' : t.key === 'basic' ? '⚙' : t.key === 'movie' ? '▣' : t.key === 'tv' ? '◈' : '◉' }}</span>
-          <span class="rsc-nav-copy"><strong>{{ t.label }}</strong><small>{{ t.key === 'overview' ? '运行链路与统计概览' : t.key === 'basic' ? '通用参数与刷新计划' : t.key === 'movie' ? '电影榜单选择' : t.key === 'tv' ? '剧集、动漫与综艺' : 'BangumiTV 官方榜单' }}</small></span>
-        </button>
-        <div class="rsc-sidebar-note"><strong>配置提示</strong><span>选择榜单后点击保存，下一次刷新时生效。</span></div>
+        <div class="rsc-nav-group">
+          <div class="rsc-sidebar-title">常规配置</div>
+          <button
+            v-for="t in generalTabs"
+            :key="t.key"
+            class="rsc-nav-item"
+            :class="{ 'is-active': tab === t.key }"
+            @click="switchTab(t.key)"
+          >
+            <span class="rsc-nav-icon">{{ t.icon }}</span>
+            <span class="rsc-nav-copy">
+              <strong>{{ t.label }}</strong>
+              <small>{{ t.sub }}</small>
+            </span>
+          </button>
+        </div>
+
+        <div class="rsc-nav-group">
+          <div class="rsc-sidebar-title">数据源榜单</div>
+          <button
+            v-for="t in sourceTabs"
+            :key="t.key"
+            class="rsc-nav-item"
+            :class="[`rsc-nav-item--${t.key}`, { 'is-active': tab === t.key }]"
+            @click="switchTab(t.key)"
+          >
+            <span class="rsc-nav-dot" :class="`rsc-dot--${t.key}`"></span>
+            <span class="rsc-nav-copy">
+              <strong>{{ t.label }}</strong>
+              <small>{{ t.sub }}</small>
+            </span>
+            <span v-if="sourceSelectedCount(t.key) > 0" class="rsc-nav-count">
+              {{ sourceSelectedCount(t.key) }}
+            </span>
+          </button>
+        </div>
+
+        <div class="rsc-sidebar-note">
+          <strong>配置提示</strong>
+          <span>勾好榜单后点右下角「保存配置」，下次刷新即生效。</span>
+        </div>
       </aside>
+
       <main class="rsc-main">
-        <div class="rsc-section-head"><div><h4>{{ tabList.find(item => item.key === tab)?.label }}</h4><p>{{ tab === 'overview' ? '查看榜单刷新、识别、订阅和记录写入的运行状态' : tab === 'basic' ? '连接 Worker 并设置刷新与筛选规则' : '选择需要加入订阅助手的榜单' }}</p></div></div>
-        <div class="rsc-content">
-      <!-- Tab 0: 运行总览 -->
-      <div v-if="tab === 'overview'" class="rsc-overview">
-        <section class="rsc-overview-flow">
-          <div class="rsc-overview-heading"><strong>运行链路</strong><span>{{ overviewState.refreshing ? '后台刷新进行中' : '当前运行正常' }}</span></div>
-          <div class="rsc-flow-title">榜单订阅</div>
-          <div class="rsc-flow-row"><span>榜单刷新</span><b>→</b><span>订阅观察</span><b>→</b><span>媒体识别</span><b>→</b><span>自动订阅</span><b>→</b><span>记录写入</span></div>
-          <div class="rsc-flow-title">定时任务</div>
-          <div class="rsc-flow-row"><span>定时触发</span><b>→</b><span>读取榜单</span><b>→</b><span>跨榜去重</span><b>→</b><span>识别匹配</span><b>→</b><span>创建订阅</span></div>
-        </section>
-        <div class="rsc-overview-stats">
-          <div class="rsc-overview-stat rsc-overview-stat--green"><small>榜单订阅</small><strong>{{ overviewState.enabledFeeds }}<em> 个</em></strong><span>{{ overviewState.enabled ? '已启用' : '已停用' }}</span></div>
-          <div class="rsc-overview-stat rsc-overview-stat--purple"><small>新增订阅</small><strong>{{ overviewState.subscribedCount }}<em> 部</em></strong><span>最近一次刷新</span></div>
-          <div class="rsc-overview-stat rsc-overview-stat--blue"><small>已存在</small><strong>{{ overviewState.existsCount }}<em> 部</em></strong><span>跳过重复订阅</span></div>
-          <div class="rsc-overview-stat rsc-overview-stat--orange"><small>识别失败</small><strong>{{ overviewState.failedCount }}<em> 项</em></strong><span>可回到首页重试</span></div>
-        </div>
-        <div class="rsc-overview-panels">
-          <section class="rsc-overview-panel"><h5>最近运行</h5><div class="rsc-overview-line"><span>最后刷新</span><b>{{ overviewState.lastTime || '尚未刷新' }}</b></div><div class="rsc-overview-line"><span>运行记录</span><b>{{ overviewState.historyCount }} 次</b></div><div class="rsc-overview-line"><span>刷新模式</span><b>{{ form.schedule_enabled ? '定时刷新已开启' : '手动刷新' }}</b></div></section>
-          <section class="rsc-overview-panel"><h5>处理说明</h5><p>插件先抓取榜单，再进行跨榜去重和 MoviePilot 媒体识别。已存在的订阅会自动跳过，识别失败的条目不会创建错误订阅。</p><p>修改榜单范围后点击底部“保存配置”，下一次刷新时生效。</p></section>
-        </div>
-      </div>
-      <!-- Tab 1: 基础与 Worker 凭证 -->
-      <div v-if="tab === 'basic'" class="rsc-grid">
-        <label class="rsc-switch">
-          <input v-model="form.enabled" type="checkbox" />
-          <span>启用插件（开启后会在左侧「发现」导航栏显示入口）</span>
-        </label>
-        <label class="rsc-switch">
-          <input v-model="form.auto_subscribe" type="checkbox" />
-          <span>允许自动订阅（关闭时仅展示海报墙，可在海报上点「+ 订阅」）</span>
-        </label>
-        <label class="rsc-switch">
-          <input v-model="form.schedule_enabled" type="checkbox" />
-          <span>启用定时刷新</span>
-        </label>
-        <label class="rsc-switch">
-          <input v-model="form.notify" type="checkbox" />
-          <span>每次刷新发送 1 条汇总通知</span>
-        </label>
-        <label class="rsc-switch">
-          <input v-model="form.only_movie" type="checkbox" />
-          <span>仅处理电影榜单（关闭剧集、动漫与 BangumiTV）</span>
-        </label>
-        <label class="rsc-switch rsc-switch--action">
-          <input v-model="form.run_once_after_save" type="checkbox" />
-          <span><strong>保存后立即运行一次</strong><small>保存配置后立即刷新已启用榜单，不等待定时任务</small></span>
-        </label>
-
-        <div class="rsc-field rsc-col-2">
-          <label>RSS Worker 基础地址（填写自建域名）</label>
-          <input v-model.trim="form.worker_base_url" type="text" placeholder="https://your-tmdb-rss.workers.dev" />
-        </div>
-
-        <div class="rsc-field">
-          <label>Worker RSS 令牌（私人模式填 RSS_TOKEN，公开留空）</label>
-          <input v-model.trim="form.worker_rss_token" type="password" placeholder="对应 Worker 机密 RSS_TOKEN" />
-        </div>
-
-        <div class="rsc-field">
-          <label>定时刷新 Cron（5 位表达式）</label>
-          <input v-model.trim="form.cron" type="text" placeholder="0 8 * * *" />
-        </div>
-
-        <div class="rsc-field">
-          <label>每榜默认条数上限</label>
-          <input v-model.number="form.default_limit" type="number" min="1" max="50" />
-        </div>
-
-        <div class="rsc-field">
-          <label>最低评分（留空不限）</label>
-          <input v-model.trim="form.min_rating" type="text" placeholder="例如 7.0" />
-        </div>
-
-        <div class="rsc-field">
-          <label>最低评分人数（留空不限）</label>
-          <input v-model.trim="form.min_votes" type="text" placeholder="例如 100" />
-        </div>
-
-        <div class="rsc-field">
-          <label>剧集订阅季策略</label>
-          <select v-model="form.tv_season_mode">
-            <option value="auto">自动识别季号（推荐）</option>
-            <option value="first">仅第 1 季</option>
-            <option value="latest">最新季追更</option>
-          </select>
-        </div>
-
-        <div class="rsc-field">
-          <label>请求超时（秒）</label>
-          <input v-model.number="form.request_timeout" type="number" min="5" max="60" />
-        </div>
-
-        <div class="rsc-field rsc-col-2">
-          <label>自定义 RSS 榜单（每行一条：名称|movie或tv|来源|完整URL|数量|订阅1或0）</label>
-          <textarea
-            v-model="form.custom_feeds_text"
-            rows="3"
-            placeholder="例如：我的精选电影|movie|tmdb|https://example.com/rss.xml|10|1"
-          ></textarea>
-        </div>
-      </div>
-
-      <!-- Tab 2: 电影榜单 -->
-      <div v-else-if="tab === 'movie'" class="rsc-feed-groups">
-        <section v-for="group in groupedPresets(presets.movie)" :key="group.key" class="rsc-feed-group" :class="`rsc-feed-group--${group.key}`">
-          <div class="rsc-group-title"><strong>{{ group.label }}</strong><span>{{ group.items.length }} 个榜单</span></div>
-          <div class="rsc-check-grid">
-            <label v-for="opt in group.items" :key="opt.value" class="rsc-check-card">
-              <input v-model="form.enabled_movie_feeds" type="checkbox" :value="opt.value" />
-              <div><div class="rsc-check-name">{{ opt.title }}</div><div class="rsc-check-desc">{{ opt.desc }}</div></div>
-            </label>
+        <div class="rsc-section-head">
+          <div>
+            <h4>{{ currentTabMeta.label }}</h4>
+            <p>{{ currentTabMeta.desc }}</p>
           </div>
-        </section>
-      </div>
-
-      <!-- Tab 3: 剧集与动漫 -->
-      <div v-else-if="tab === 'tv'" class="rsc-feed-groups">
-        <section v-for="group in groupedPresets(presets.tv)" :key="group.key" class="rsc-feed-group" :class="`rsc-feed-group--${group.key}`">
-          <div class="rsc-group-title"><strong>{{ group.label }}</strong><span>{{ group.items.length }} 个榜单</span></div>
-          <div class="rsc-check-grid">
-            <label v-for="opt in group.items" :key="opt.value" class="rsc-check-card">
-              <input v-model="form.enabled_tv_feeds" type="checkbox" :value="opt.value" />
-              <div><div class="rsc-check-name">{{ opt.title }}</div><div class="rsc-check-desc">{{ opt.desc }}</div></div>
-            </label>
-          </div>
-        </section>
-      </div>
-
-      <!-- Tab 4: BangumiTV -->
-      <div v-else-if="tab === 'bangumi'">
-        <div class="rsc-grid" style="margin-bottom: 14px">
-          <label class="rsc-switch">
-            <input v-model="form.bgm_enabled" type="checkbox" />
-            <span>启用 BangumiTV 官方 API 榜单</span>
-          </label>
-          <label class="rsc-switch">
-            <input v-model="form.bgm_only_anime" type="checkbox" />
-            <span>仅处理动画条目</span>
-          </label>
-          <div class="rsc-field">
-            <label>Bangumi API 地址</label>
-            <input v-model.trim="form.bgm_api_base" type="text" placeholder="https://api.bgm.tv" />
-          </div>
-          <div class="rsc-field">
-            <label>Bangumi Access Token（可选）</label>
-            <input v-model.trim="form.bgm_access_token" type="password" placeholder="可选，留空也可访问公开榜单" />
-          </div>
-          <div class="rsc-field">
-            <label>每榜条数上限</label>
-            <input v-model.number="form.bgm_limit" type="number" min="1" max="50" />
-          </div>
-          <div class="rsc-field">
-            <label>最低评分（留空不限）</label>
-            <input v-model.trim="form.bgm_min_rating" type="text" placeholder="例如 7.0" />
-          </div>
-        </div>
-        <div class="rsc-check-grid">
-          <label v-for="opt in presets.bangumi" :key="opt.value" class="rsc-check-card">
-            <input v-model="form.enabled_bgm_feeds" type="checkbox" :value="opt.value" />
-            <div>
-              <div class="rsc-check-name">{{ opt.title }}</div>
-              <div class="rsc-check-desc">{{ opt.desc }}</div>
+          <div v-if="isSourceListTab" class="rsc-head-tools">
+            <div class="rsc-cat-pills">
+              <button
+                class="rsc-cat-pill"
+                :class="{ 'is-active': activeCategory === 'all' }"
+                @click="activeCategory = 'all'"
+              >
+                全部
+              </button>
+              <button
+                v-for="cat in currentSourceCategories"
+                :key="cat.key"
+                class="rsc-cat-pill"
+                :class="{ 'is-active': activeCategory === cat.key }"
+                @click="activeCategory = cat.key"
+              >
+                {{ cat.label }}
+              </button>
             </div>
-          </label>
+            <span class="rsc-selected-pill">
+              已选 <b>{{ sourceSelectedCount(tab) }}</b> / {{ sourceTotalCount(tab) }}
+            </span>
+          </div>
         </div>
-      </div>
-    </div>
+
+        <div class="rsc-content">
+          <!-- Tab 0: 运行总览 -->
+          <div v-if="tab === 'overview'" class="rsc-overview">
+            <section class="rsc-overview-flow">
+              <div class="rsc-overview-heading">
+                <strong>运行链路</strong>
+                <span>{{ overviewState.refreshing ? '后台刷新进行中' : '当前运行正常' }}</span>
+              </div>
+              <div class="rsc-flow-title">榜单订阅</div>
+              <div class="rsc-flow-row">
+                <span>榜单刷新</span><b>→</b><span>订阅观察</span><b>→</b><span>媒体识别</span><b>→</b><span>自动订阅</span><b>→</b><span>记录写入</span>
+              </div>
+              <div class="rsc-flow-title">定时任务</div>
+              <div class="rsc-flow-row">
+                <span>定时触发</span><b>→</b><span>读取榜单</span><b>→</b><span>跨榜去重</span><b>→</b><span>识别匹配</span><b>→</b><span>创建订阅</span>
+              </div>
+            </section>
+            <div class="rsc-overview-stats">
+              <div class="rsc-overview-stat rsc-overview-stat--green">
+                <small>榜单订阅</small>
+                <strong>{{ overviewState.enabledFeeds }}<em> 个</em></strong>
+                <span>{{ overviewState.enabled ? '已启用' : '已停用' }}</span>
+              </div>
+              <div class="rsc-overview-stat rsc-overview-stat--purple">
+                <small>新增订阅</small>
+                <strong>{{ overviewState.subscribedCount }}<em> 部</em></strong>
+                <span>最近一次刷新</span>
+              </div>
+              <div class="rsc-overview-stat rsc-overview-stat--blue">
+                <small>已存在</small>
+                <strong>{{ overviewState.existsCount }}<em> 部</em></strong>
+                <span>跳过重复订阅</span>
+              </div>
+              <div class="rsc-overview-stat rsc-overview-stat--orange">
+                <small>识别失败</small>
+                <strong>{{ overviewState.failedCount }}<em> 项</em></strong>
+                <span>可回到首页重试</span>
+              </div>
+            </div>
+            <div class="rsc-overview-panels">
+              <section class="rsc-overview-panel">
+                <h5>最近运行</h5>
+                <div class="rsc-overview-line"><span>最后刷新</span><b>{{ overviewState.lastTime || '尚未刷新' }}</b></div>
+                <div class="rsc-overview-line"><span>运行记录</span><b>{{ overviewState.historyCount }} 次</b></div>
+                <div class="rsc-overview-line"><span>刷新模式</span><b>{{ form.schedule_enabled ? '定时刷新已开启' : '手动刷新' }}</b></div>
+              </section>
+              <section class="rsc-overview-panel">
+                <h5>处理说明</h5>
+                <p>插件先抓取榜单，再进行跨榜去重和 MoviePilot 媒体识别。已入库、已订阅或曾手动取消的条目不会重复自动回订。</p>
+                <p>修改榜单范围后点击底部“保存配置”，下一次刷新时生效。</p>
+              </section>
+            </div>
+          </div>
+
+          <!-- Tab 1: 基础与 Worker 凭证 -->
+          <div v-else-if="tab === 'basic'" class="rsc-grid">
+            <label class="rsc-switch">
+              <input v-model="form.enabled" type="checkbox" />
+              <span>启用插件（开启后会在左侧「发现」导航栏显示入口）</span>
+            </label>
+            <label class="rsc-switch">
+              <input v-model="form.auto_subscribe" type="checkbox" />
+              <span>允许自动订阅（关闭时仅展示海报墙，可在海报上点「+ 订阅」）</span>
+            </label>
+            <label class="rsc-switch">
+              <input v-model="form.schedule_enabled" type="checkbox" />
+              <span>启用定时刷新</span>
+            </label>
+            <label class="rsc-switch">
+              <input v-model="form.notify" type="checkbox" />
+              <span>每次刷新发送 1 条汇总通知</span>
+            </label>
+            <label class="rsc-switch">
+              <input v-model="form.only_movie" type="checkbox" />
+              <span>仅处理电影榜单（关闭剧集、动漫与 BangumiTV）</span>
+            </label>
+            <label class="rsc-switch rsc-switch--action">
+              <input v-model="form.run_once_after_save" type="checkbox" />
+              <span><strong>保存后立即运行一次</strong><small>保存配置后立即刷新已启用榜单，不等待定时任务</small></span>
+            </label>
+
+            <div class="rsc-field rsc-col-2">
+              <label>RSS Worker 基础地址（填写自建域名）</label>
+              <input v-model.trim="form.worker_base_url" type="text" placeholder="https://your-tmdb-rss.workers.dev" />
+            </div>
+
+            <div class="rsc-field">
+              <label>Worker RSS 令牌（私人模式填 RSS_TOKEN，公开留空）</label>
+              <input v-model.trim="form.worker_rss_token" type="password" placeholder="对应 Worker 机密 RSS_TOKEN" />
+            </div>
+
+            <div class="rsc-field">
+              <label>定时刷新 Cron（5 位表达式）</label>
+              <input v-model.trim="form.cron" type="text" placeholder="0 8 * * *" />
+            </div>
+
+            <div class="rsc-field">
+              <label>每榜默认条数上限</label>
+              <input v-model.number="form.default_limit" type="number" min="1" max="50" />
+            </div>
+
+            <div class="rsc-field">
+              <label>最低评分（留空不限）</label>
+              <input v-model.trim="form.min_rating" type="text" placeholder="例如 7.0" />
+            </div>
+
+            <div class="rsc-field">
+              <label>最低评分人数（留空不限）</label>
+              <input v-model.trim="form.min_votes" type="text" placeholder="例如 100" />
+            </div>
+
+            <div class="rsc-field">
+              <label>剧集订阅季策略</label>
+              <select v-model="form.tv_season_mode">
+                <option value="auto">自动识别季号（推荐）</option>
+                <option value="first">仅第 1 季</option>
+                <option value="latest">最新季追更</option>
+              </select>
+            </div>
+
+            <div class="rsc-field">
+              <label>请求超时（秒）</label>
+              <input v-model.number="form.request_timeout" type="number" min="5" max="60" />
+            </div>
+
+            <div class="rsc-field rsc-col-2">
+              <label>自定义 RSS 榜单（每行一条：名称|movie或tv|来源|完整URL|数量|订阅1或0）</label>
+              <textarea
+                v-model="form.custom_feeds_text"
+                rows="3"
+                placeholder="例如：我的精选电影|movie|tmdb|https://example.com/rss.xml|10|1"
+              ></textarea>
+            </div>
+          </div>
+
+          <!-- Tab 2/3/4: TMDB / 豆瓣 / 混合 按媒体分类展示 -->
+          <div v-else-if="isSourceListTab" class="rsc-feed-groups" :class="`rsc-theme--${tab}`">
+            <section
+              v-for="cat in visibleCategoryGroups"
+              :key="cat.key"
+              class="rsc-cat-panel"
+            >
+              <div class="rsc-cat-head">
+                <div class="rsc-cat-title">
+                  <span class="rsc-cat-bar"></span>
+                  <strong>{{ cat.label }}</strong>
+                  <span class="rsc-cat-meta">{{ cat.selected }} / {{ cat.items.length }}</span>
+                </div>
+                <button
+                  v-if="cat.selected > 0"
+                  type="button"
+                  class="rsc-cat-clear"
+                  @click="clearCategory(cat.items)"
+                >
+                  清空本类
+                </button>
+              </div>
+              <div class="rsc-check-grid">
+                <label
+                  v-for="opt in cat.items"
+                  :key="opt.value"
+                  class="rsc-check-card"
+                  :class="{ 'is-checked': isFeedSelected(opt) }"
+                >
+                  <input
+                    type="checkbox"
+                    :checked="isFeedSelected(opt)"
+                    @change="toggleFeed(opt)"
+                  />
+                  <div class="rsc-check-body">
+                    <div class="rsc-check-name" :title="opt.title">{{ opt.title }}</div>
+                    <div class="rsc-check-desc" :title="opt.desc">{{ opt.desc }}</div>
+                  </div>
+                </label>
+              </div>
+            </section>
+          </div>
+
+          <!-- Tab 5: BangumiTV -->
+          <div v-else-if="tab === 'bangumi'" class="rsc-theme--bangumi">
+            <div class="rsc-grid" style="margin-bottom: 14px">
+              <label class="rsc-switch">
+                <input v-model="form.bgm_enabled" type="checkbox" />
+                <span>启用 BangumiTV 官方 API 榜单</span>
+              </label>
+              <label class="rsc-switch">
+                <input v-model="form.bgm_only_anime" type="checkbox" />
+                <span>仅处理动画条目</span>
+              </label>
+              <div class="rsc-field">
+                <label>Bangumi API 地址</label>
+                <input v-model.trim="form.bgm_api_base" type="text" placeholder="https://api.bgm.tv" />
+              </div>
+              <div class="rsc-field">
+                <label>Bangumi Access Token（可选）</label>
+                <input v-model.trim="form.bgm_access_token" type="password" placeholder="可选，留空也可访问公开榜单" />
+              </div>
+              <div class="rsc-field">
+                <label>每榜条数上限</label>
+                <input v-model.number="form.bgm_limit" type="number" min="1" max="50" />
+              </div>
+              <div class="rsc-field">
+                <label>最低评分（留空不限）</label>
+                <input v-model.trim="form.bgm_min_rating" type="text" placeholder="例如 7.0" />
+              </div>
+            </div>
+            <section class="rsc-cat-panel">
+              <div class="rsc-cat-head">
+                <div class="rsc-cat-title">
+                  <span class="rsc-cat-bar"></span>
+                  <strong>动漫番剧</strong>
+                  <span class="rsc-cat-meta">{{ form.enabled_bgm_feeds.length }} / {{ presets.bangumi.length }}</span>
+                </div>
+              </div>
+              <div class="rsc-check-grid">
+                <label
+                  v-for="opt in presets.bangumi"
+                  :key="opt.value"
+                  class="rsc-check-card"
+                  :class="{ 'is-checked': form.enabled_bgm_feeds.includes(opt.value) }"
+                >
+                  <input v-model="form.enabled_bgm_feeds" type="checkbox" :value="opt.value" />
+                  <div class="rsc-check-body">
+                    <div class="rsc-check-name" :title="opt.title">{{ opt.title }}</div>
+                    <div class="rsc-check-desc" :title="opt.desc">{{ opt.desc }}</div>
+                  </div>
+                </label>
+              </div>
+            </section>
+          </div>
+        </div>
 
         <div class="rsc-footer">
-      <button class="rsc-btn rsc-btn--ghost" @click="emit('close')">取消</button>
-      <button class="rsc-btn rsc-btn--primary" @click="handleSave">保存配置</button>
+          <button class="rsc-btn rsc-btn--ghost" @click="emit('close')">取消</button>
+          <button class="rsc-btn rsc-btn--primary" @click="handleSave">保存配置</button>
         </div>
       </main>
     </div>
@@ -200,7 +329,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 
 const darkTheme = ref(false)
 let themeObserver
@@ -222,26 +351,36 @@ const props = defineProps({
 const emit = defineEmits(['save', 'close', 'switch'])
 
 const tab = ref('overview')
-const tabList = [
-  { key: 'overview', label: '运行总览' },
-  { key: 'basic', label: '基础与 Worker' },
-  { key: 'movie', label: '电影榜单' },
-  { key: 'tv', label: '剧集与动漫' },
-  { key: 'bangumi', label: 'BangumiTV' },
+const activeCategory = ref('all')
+
+const generalTabs = [
+  { key: 'overview', icon: '▦', label: '运行总览', sub: '运行链路与统计概览', desc: '查看榜单刷新、识别、订阅和记录写入的运行状态' },
+  { key: 'basic', icon: '⚙', label: '基础与 Worker', sub: '域名、令牌与刷新计划', desc: '连接自建 RSS Worker 并配置定时刷新与筛选参数' },
 ]
-const sourceLabels = { tmdb: 'TMDB 榜单', douban: '豆瓣榜单', mix: 'TMDB + 豆瓣混合榜', bangumi: 'BangumiTV' }
-function groupedPresets(items) {
-  const groups = []
-  for (const item of items || []) {
-    const key = item.source || 'other'
-    let group = groups.find(entry => entry.key === key)
-    if (!group) {
-      group = { key, label: sourceLabels[key] || '其他榜单', items: [] }
-      groups.push(group)
-    }
-    group.items.push(item)
-  }
-  return groups
+
+const sourceTabs = [
+  { key: 'tmdb', label: 'TMDB', sub: '全球影视热度与高分', desc: '按电影、电视剧、动漫、综艺分类勾选 TMDB 榜单' },
+  { key: 'douban', label: '豆瓣', sub: '实时热门、口碑与待播', desc: '按电影、电视剧、动漫、综艺分类勾选豆瓣榜单' },
+  { key: 'mix', label: '混合榜单', sub: 'TMDB + 豆瓣双源融合', desc: '双榜交替融合去重，保留豆瓣 ID 与 TMDB 元数据' },
+  { key: 'bangumi', label: 'BangumiTV', sub: '官方番剧与每日放送', desc: '直连 Bangumi 官方 API 获取当季新番、高分榜与放送表' },
+]
+
+const categoryDefs = [
+  { key: 'movie', label: '电影' },
+  { key: 'tv', label: '电视剧' },
+  { key: 'anime', label: '动漫' },
+  { key: 'variety', label: '综艺' },
+]
+
+const currentTabMeta = computed(() => {
+  return [...generalTabs, ...sourceTabs].find(item => item.key === tab.value) || generalTabs[0]
+})
+
+const isSourceListTab = computed(() => ['tmdb', 'douban', 'mix'].includes(tab.value))
+
+function switchTab(nextKey) {
+  tab.value = nextKey
+  activeCategory.value = 'all'
 }
 
 const presets = reactive({
@@ -288,6 +427,83 @@ const form = reactive({
   bgm_only_anime: true,
   bgm_only_current_season: false,
   enabled_bgm_feeds: [],
+})
+
+function inferCategory(item, bucket) {
+  if (item.category) return item.category
+  if (bucket === 'movie') return 'movie'
+  const id = String(item.value || '').toLowerCase()
+  if (id.includes('variety')) return 'variety'
+  if (id.includes('anime') || id.includes('animation') || id.includes('bgm_')) return 'anime'
+  return 'tv'
+}
+
+const allSourceFeeds = computed(() => {
+  const movies = (presets.movie || []).map(item => ({
+    ...item,
+    bucket: item.bucket || 'movie',
+    category: inferCategory(item, 'movie'),
+  }))
+  const tvs = (presets.tv || []).map(item => ({
+    ...item,
+    bucket: item.bucket || 'tv',
+    category: inferCategory(item, 'tv'),
+  }))
+  return [...movies, ...tvs]
+})
+
+function isFeedSelected(opt) {
+  const list = opt.bucket === 'movie' ? form.enabled_movie_feeds : form.enabled_tv_feeds
+  return list.includes(opt.value)
+}
+
+function toggleFeed(opt) {
+  const key = opt.bucket === 'movie' ? 'enabled_movie_feeds' : 'enabled_tv_feeds'
+  const list = form[key]
+  const idx = list.indexOf(opt.value)
+  if (idx >= 0) list.splice(idx, 1)
+  else list.push(opt.value)
+}
+
+function clearCategory(items) {
+  for (const opt of items || []) {
+    const key = opt.bucket === 'movie' ? 'enabled_movie_feeds' : 'enabled_tv_feeds'
+    const idx = form[key].indexOf(opt.value)
+    if (idx >= 0) form[key].splice(idx, 1)
+  }
+}
+
+function sourceItems(sourceKey) {
+  if (sourceKey === 'bangumi') return presets.bangumi || []
+  return allSourceFeeds.value.filter(item => item.source === sourceKey)
+}
+
+function sourceTotalCount(sourceKey) {
+  return sourceItems(sourceKey).length
+}
+
+function sourceSelectedCount(sourceKey) {
+  if (sourceKey === 'bangumi') return form.enabled_bgm_feeds.length
+  return sourceItems(sourceKey).filter(item => isFeedSelected(item)).length
+}
+
+const currentSourceCategories = computed(() => {
+  const items = sourceItems(tab.value)
+  return categoryDefs
+    .map(def => {
+      const catItems = items.filter(item => item.category === def.key)
+      return {
+        ...def,
+        items: catItems,
+        selected: catItems.filter(item => isFeedSelected(item)).length,
+      }
+    })
+    .filter(group => group.items.length > 0)
+})
+
+const visibleCategoryGroups = computed(() => {
+  if (activeCategory.value === 'all') return currentSourceCategories.value
+  return currentSourceCategories.value.filter(group => group.key === activeCategory.value)
 })
 
 function syncFromInitial(cfg) {
@@ -370,15 +586,21 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 .rsc-root {
   --rs-bg: rgb(var(--v-theme-surface, 255, 255, 255));
   --rs-fg: rgb(var(--v-theme-on-surface, 24, 24, 27));
-  --rs-muted: rgba(var(--v-theme-on-surface, 24, 24, 27), 0.6);
-  --rs-border: rgba(var(--v-theme-on-surface, 24, 24, 27), 0.12);
-  --rs-soft: rgba(var(--v-theme-on-surface, 24, 24, 27), 0.045);
+  --rs-muted: rgba(var(--v-theme-on-surface, 24, 24, 27), 0.58);
+  --rs-border: rgba(var(--v-theme-on-surface, 24, 24, 27), 0.10);
+  --rs-soft: rgba(var(--v-theme-on-surface, 24, 24, 27), 0.04);
   --rs-primary: rgb(var(--v-theme-primary, 99, 102, 241));
+  --accent: var(--rs-primary);
   background: var(--rs-bg);
   color: var(--rs-fg);
   padding: 18px 22px;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
 }
+
+.rsc-theme--tmdb { --accent: #2563eb; }
+.rsc-theme--douban { --accent: #059669; }
+.rsc-theme--mix { --accent: #7c3aed; }
+.rsc-theme--bangumi { --accent: #7e57c2; }
 
 .rsc-header {
   display: flex;
@@ -392,36 +614,106 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 .rsc-sub { margin: 3px 0 0; font-size: 12px; color: var(--rs-muted); }
 .rsc-header-ops { display: flex; gap: 8px; align-items: center; }
 
-.rsc-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px; padding-top: 18px; }
-.rsc-sidebar { border-right: 1px solid var(--rs-border); padding: 4px 18px 0 0; display: flex; flex-direction: column; min-width: 0; }
-.rsc-sidebar-title { font-size: 14px; font-weight: 700; margin: 0 10px 14px; }
-.rsc-nav-item { display: flex; align-items: center; gap: 11px; width: 100%; border: 0; background: transparent; color: var(--rs-fg); text-align: left; border-radius: 12px; padding: 11px 12px; cursor: pointer; }
-.rsc-nav-item + .rsc-nav-item { margin-top: 5px; }
+.rsc-layout { display: grid; grid-template-columns: 216px minmax(0, 1fr); gap: 22px; padding-top: 16px; }
+.rsc-sidebar { border-right: 1px solid var(--rs-border); padding: 2px 16px 0 0; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.rsc-nav-group { display: flex; flex-direction: column; gap: 4px; }
+.rsc-sidebar-title { font-size: 11px; font-weight: 700; letter-spacing: 0.4px; color: var(--rs-muted); margin: 0 10px 4px; }
+
+.rsc-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--rs-fg);
+  text-align: left;
+  border-radius: 11px;
+  padding: 9px 11px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
 .rsc-nav-item:hover { background: var(--rs-soft); }
-.rsc-nav-item.is-active { background: color-mix(in srgb, var(--rs-primary) 16%, var(--rs-bg)); color: var(--rs-primary); }
-.rsc-nav-icon { width: 25px; text-align: center; font-size: 18px; line-height: 1; opacity: .8; }
-.rsc-nav-copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.rsc-nav-copy strong { font-size: 13px; line-height: 1.3; }
-.rsc-nav-copy small { color: var(--rs-muted); font-size: 10px; white-space: nowrap; }
-.rsc-sidebar-note { margin: auto 10px 4px; padding: 12px; border: 1px solid var(--rs-border); border-radius: 12px; display: flex; flex-direction: column; gap: 5px; }
-.rsc-sidebar-note strong { font-size: 12px; }
-.rsc-sidebar-note span { color: var(--rs-muted); font-size: 10px; line-height: 1.45; }
+.rsc-nav-item.is-active {
+  background: color-mix(in srgb, var(--rs-primary) 13%, var(--rs-bg));
+  border-color: color-mix(in srgb, var(--rs-primary) 24%, transparent);
+  color: var(--rs-primary);
+}
+.rsc-nav-item--tmdb.is-active { background: rgba(37, 99, 235, 0.10); border-color: rgba(37, 99, 235, 0.24); color: #2563eb; }
+.rsc-nav-item--douban.is-active { background: rgba(5, 150, 105, 0.10); border-color: rgba(5, 150, 105, 0.24); color: #059669; }
+.rsc-nav-item--mix.is-active { background: rgba(124, 58, 237, 0.10); border-color: rgba(124, 58, 237, 0.24); color: #7c3aed; }
+.rsc-nav-item--bangumi.is-active { background: rgba(126, 87, 194, 0.11); border-color: rgba(126, 87, 194, 0.25); color: #7e57c2; }
+
+.rsc-nav-icon { width: 20px; text-align: center; font-size: 16px; line-height: 1; opacity: 0.82; flex: 0 0 20px; }
+.rsc-nav-dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 9px; margin: 0 5px; }
+.rsc-dot--tmdb { background: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16); }
+.rsc-dot--douban { background: #059669; box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.16); }
+.rsc-dot--mix { background: #7c3aed; box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.16); }
+.rsc-dot--bangumi { background: #7e57c2; box-shadow: 0 0 0 3px rgba(126, 87, 194, 0.18); }
+
+.rsc-nav-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.rsc-nav-copy strong { font-size: 13px; line-height: 1.28; }
+.rsc-nav-copy small { color: var(--rs-muted); font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.rsc-nav-count {
+  font-size: 11px;
+  font-weight: 700;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--rs-soft);
+  color: currentColor;
+}
+
+.rsc-sidebar-note { margin-top: auto; padding: 11px 12px; border: 1px solid var(--rs-border); border-radius: 11px; display: flex; flex-direction: column; gap: 4px; background: var(--rs-soft); }
+.rsc-sidebar-note strong { font-size: 11px; }
+.rsc-sidebar-note span { color: var(--rs-muted); font-size: 10px; line-height: 1.5; }
+
 .rsc-main { min-width: 0; display: flex; flex-direction: column; }
-.rsc-section-head { display: flex; align-items: center; margin: 2px 0 12px; }
-.rsc-section-head h4 { margin: 0; font-size: 18px; }
-.rsc-section-head p { margin: 4px 0 0; color: var(--rs-muted); font-size: 12px; }
-.rsc-feed-groups { display: flex; flex-direction: column; gap: 18px; }
-.rsc-feed-group { --group-color: #64748b; --group-bg: #f8fafc; --group-border: #e2e8f0; padding: 11px 12px 12px; border: 1px solid var(--group-border); border-radius: 14px; background: var(--group-bg); }
-.rsc-feed-group--tmdb { --group-color: #2563eb; --group-bg: #eff6ff; --group-border: #bfdbfe; }
-.rsc-feed-group--douban { --group-color: #059669; --group-bg: #ecfdf5; --group-border: #a7f3d0; }
-.rsc-feed-group--mix { --group-color: #7c3aed; --group-bg: #f5f3ff; --group-border: #ddd6fe; }
-.rsc-group-title { display: flex; align-items: center; gap: 9px; margin-bottom: 11px; }
-.rsc-group-title::before { content: ''; width: 4px; height: 18px; border-radius: 999px; background: var(--group-color); }
-.rsc-group-title strong { color: var(--group-color); font-size: 14px; }
-.rsc-group-title span { color: var(--rs-muted); font-size: 11px; }
+.rsc-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 12px;
+}
+.rsc-section-head h4 { margin: 0; font-size: 17px; font-weight: 700; }
+.rsc-section-head p { margin: 3px 0 0; color: var(--rs-muted); font-size: 12px; }
+
+.rsc-head-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rsc-cat-pills { display: flex; gap: 4px; background: var(--rs-soft); padding: 3px; border-radius: 999px; }
+.rsc-cat-pill {
+  border: 0;
+  background: transparent;
+  color: var(--rs-muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.rsc-cat-pill:hover { color: var(--rs-fg); }
+.rsc-cat-pill.is-active {
+  background: var(--rs-bg);
+  color: var(--rs-fg);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
+}
+.rsc-selected-pill {
+  font-size: 12px;
+  color: var(--rs-muted);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--rs-soft);
+}
+.rsc-selected-pill b { color: var(--rs-fg); }
 
 .rsc-content {
-  /* 各分类内容量不同，固定可视高度，切换时弹窗不再上下跳动。 */
   height: 520px;
   max-height: calc(100vh - 260px);
   box-sizing: border-box;
@@ -430,12 +722,123 @@ onBeforeUnmount(() => themeObserver?.disconnect())
   scrollbar-gutter: stable;
 }
 
+.rsc-feed-groups { display: flex; flex-direction: column; gap: 14px; }
+.rsc-cat-panel {
+  border: 1px solid var(--rs-border);
+  border-radius: 14px;
+  background: var(--rs-soft);
+  padding: 13px 14px 14px;
+}
+.rsc-cat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 11px;
+}
+.rsc-cat-title { display: flex; align-items: center; gap: 8px; }
+.rsc-cat-bar { width: 3.5px; height: 15px; border-radius: 999px; background: var(--accent); }
+.rsc-cat-title strong { font-size: 14px; font-weight: 700; color: var(--rs-fg); }
+.rsc-cat-meta {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--rs-muted);
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--rs-bg);
+  border: 1px solid var(--rs-border);
+}
+.rsc-cat-clear {
+  border: 0;
+  background: transparent;
+  color: var(--rs-muted);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+.rsc-cat-clear:hover { color: #ef4444; background: rgba(239, 68, 68, 0.08); }
+
+.rsc-check-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  align-content: start;
+}
+
+.rsc-check-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--rs-border);
+  background: var(--rs-bg);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+.rsc-check-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--rs-border));
+  transform: translateY(-1px);
+}
+.rsc-check-card.is-checked {
+  border-color: color-mix(in srgb, var(--accent) 58%, var(--rs-border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--rs-bg));
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.rsc-check-card input[type='checkbox'] {
+  appearance: none;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1.8px solid #94a3b8;
+  border-radius: 5px;
+  background: var(--rs-bg);
+  position: relative;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.rsc-check-card input[type='checkbox']:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.rsc-check-card input[type='checkbox']:checked::after {
+  content: '';
+  position: absolute;
+  width: 5px;
+  height: 9px;
+  left: 5px;
+  top: 1px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.rsc-check-body { min-width: 0; flex: 1; }
+.rsc-check-name {
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rsc-check-desc {
+  font-size: 11px;
+  color: var(--rs-muted);
+  margin-top: 2px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .rsc-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px 16px;
 }
-
 .rsc-col-2 { grid-column: span 2; }
 
 .rsc-switch {
@@ -448,34 +851,24 @@ onBeforeUnmount(() => themeObserver?.disconnect())
   box-sizing: border-box;
   padding: 10px 12px;
   border: 1px solid var(--rs-border);
-  border-radius: 12px;
+  border-radius: 11px;
   background: var(--rs-soft);
-  transition: border-color .15s ease, background .15s ease, transform .15s ease;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
 .rsc-switch:hover {
   border-color: color-mix(in srgb, var(--rs-primary) 42%, var(--rs-border));
-  background: color-mix(in srgb, var(--rs-primary) 6%, var(--rs-bg));
 }
 .rsc-switch:has(input:checked) {
   border-color: color-mix(in srgb, var(--rs-primary) 45%, var(--rs-border));
-  background: color-mix(in srgb, var(--rs-primary) 9%, var(--rs-bg));
+  background: color-mix(in srgb, var(--rs-primary) 8%, var(--rs-bg));
 }
 .rsc-switch span { display: flex; flex-direction: column; gap: 3px; line-height: 1.3; }
 .rsc-switch small { color: var(--rs-muted); font-size: 10px; }
 .rsc-switch--action { border-color: color-mix(in srgb, #8b5cf6 34%, var(--rs-border)); }
+.rsc-switch input[type='checkbox'] { flex: 0 0 auto; accent-color: var(--rs-primary); }
 
-.rsc-field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.rsc-field label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--rs-muted);
-}
-
+.rsc-field { display: flex; flex-direction: column; gap: 5px; }
+.rsc-field label { font-size: 12px; font-weight: 600; color: var(--rs-muted); }
 .rsc-field input,
 .rsc-field select,
 .rsc-field textarea {
@@ -487,56 +880,15 @@ onBeforeUnmount(() => themeObserver?.disconnect())
   font-size: 13px;
   outline: none;
 }
-
 .rsc-field input:focus,
 .rsc-field select:focus,
-.rsc-field textarea:focus {
-  border-color: var(--rs-primary);
-}
-
-.rsc-check-grid {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
-  align-content: start;
-}
-
-.rsc-check-card { 
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 58px;
-  box-sizing: border-box;
-  padding: 9px 10px;
-  border-radius: 12px;
-  border: 1px solid var(--rs-border);
-  background: rgba(255, 255, 255, .78);
-  cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
-}
-
-.rsc-check-card:hover, .rsc-check-card:has(input:checked) {
-  border-color: color-mix(in srgb, var(--group-color, var(--rs-primary)) 55%, var(--rs-border));
-  background: color-mix(in srgb, var(--group-color, var(--rs-primary)) 9%, #fff);
-}
-.rsc-check-card:has(input:checked) {
-  box-shadow: 0 3px 10px color-mix(in srgb, var(--group-color, var(--rs-primary)) 16%, transparent);
-}
-.rsc-check-card input[type='checkbox'], .rsc-switch input[type='checkbox'] {
-  flex: 0 0 auto;
-}
-.rsc-check-card input[type='checkbox'] { appearance: none; width: 18px; height: 18px; margin: 0 2px 0 0; border: 2px solid #94a3b8; border-radius: 5px; background: #fff; position: relative; cursor: pointer; }
-.rsc-check-card input[type='checkbox']:checked { border-color: var(--group-color, var(--rs-primary)); background: var(--group-color, var(--rs-primary)); }
-.rsc-check-card input[type='checkbox']:checked::after { content: ''; position: absolute; width: 5px; height: 9px; left: 5px; top: 1px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
-.rsc-switch input[type='checkbox'] { accent-color: var(--rs-primary); }
-.rsc-check-name { font-size: 12px; font-weight: 700; line-height: 1.3; }
-.rsc-check-desc { font-size: 10px; color: var(--rs-muted); margin-top: 3px; line-height: 1.3; }
+.rsc-field textarea:focus { border-color: var(--rs-primary); }
 
 .rsc-footer {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
-  margin-top: 16px;
+  margin-top: 14px;
   padding-top: 12px;
   border-top: 1px solid var(--rs-border);
 }
@@ -553,114 +905,56 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 .rsc-btn--ghost { background: transparent; border-color: var(--rs-border); color: var(--rs-fg); }
 .rsc-btn--icon { width: 32px; height: 32px; padding: 0; border-radius: 50%; background: transparent; color: var(--rs-muted); }
 
-@media (max-width: 900px) {
-  .rsc-layout { grid-template-columns: 180px minmax(0, 1fr); gap: 16px; }
+@media (max-width: 980px) {
+  .rsc-layout { grid-template-columns: 184px minmax(0, 1fr); gap: 16px; }
   .rsc-check-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-@media (min-width: 901px) and (max-width: 1200px) {
-  .rsc-check-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-}
-
-@media (max-width: 560px) {
+@media (max-width: 600px) {
   .rsc-root { padding: 14px; }
   .rsc-layout { display: block; }
-  .rsc-sidebar { border-right: 0; padding: 0; margin-bottom: 14px; }
-  .rsc-sidebar-title, .rsc-sidebar-note { display: none; }
-  .rsc-nav-item { display: none; }
-  .rsc-nav-item.is-active { display: flex; }
+  .rsc-sidebar { border-right: 0; padding: 0; margin-bottom: 14px; flex-direction: row; overflow-x: auto; gap: 6px; }
+  .rsc-nav-group { flex-direction: row; }
+  .rsc-sidebar-title, .rsc-sidebar-note, .rsc-nav-copy small { display: none; }
+  .rsc-nav-item { width: auto; white-space: nowrap; padding: 7px 10px; }
   .rsc-check-grid { grid-template-columns: 1fr; }
   .rsc-content { height: clamp(380px, 58vh, 520px); }
 }
 
-/* MoviePilot 深色主题。显式覆盖浅色榜单卡片，避免主题变量与白色背景冲突。 */
+/* 深色主题适配 */
 :global(html.v-theme--dark) .rsc-root,
 :global(html[data-color-scheme="dark"]) .rsc-root,
 :global(html[data-theme="dark"]) .rsc-root,
-:global(body.dark) .rsc-root {
+:global(body.dark) .rsc-root,
+.rsc-root.rsc-root--dark {
   --rs-bg: #151922;
   --rs-fg: #eef2f7;
   --rs-muted: #9aa5b5;
-  --rs-border: rgba(226, 232, 240, .14);
-  --rs-soft: rgba(148, 163, 184, .10);
+  --rs-border: rgba(226, 232, 240, 0.13);
+  --rs-soft: rgba(148, 163, 184, 0.09);
   color-scheme: dark;
   background: var(--rs-bg);
 }
-:global(html.v-theme--dark) .rsc-feed-group,
-:global(html[data-color-scheme="dark"]) .rsc-feed-group,
-:global(html[data-theme="dark"]) .rsc-feed-group,
-:global(body.dark) .rsc-feed-group { --group-bg: rgba(148, 163, 184, .08); --group-border: rgba(226, 232, 240, .14); }
-:global(html.v-theme--dark) .rsc-feed-group--tmdb,
-:global(html[data-color-scheme="dark"]) .rsc-feed-group--tmdb,
-:global(html[data-theme="dark"]) .rsc-feed-group--tmdb,
-:global(body.dark) .rsc-feed-group--tmdb { --group-bg: rgba(37, 99, 235, .13); --group-border: rgba(96, 165, 250, .30); }
-:global(html.v-theme--dark) .rsc-feed-group--douban,
-:global(html[data-color-scheme="dark"]) .rsc-feed-group--douban,
-:global(html[data-theme="dark"]) .rsc-feed-group--douban,
-:global(body.dark) .rsc-feed-group--douban { --group-bg: rgba(5, 150, 105, .13); --group-border: rgba(52, 211, 153, .28); }
-:global(html.v-theme--dark) .rsc-feed-group--mix,
-:global(html[data-color-scheme="dark"]) .rsc-feed-group--mix,
-:global(html[data-theme="dark"]) .rsc-feed-group--mix,
-:global(body.dark) .rsc-feed-group--mix { --group-bg: rgba(124, 58, 237, .14); --group-border: rgba(167, 139, 250, .30); }
-/* MoviePilot 也可能把深色主题类挂在 body 或应用根节点，而不是 html。 */
-:global(body.v-theme--dark) .rsc-feed-group,
-:global(.v-theme--dark) .rsc-feed-group,
-:global(body.theme--dark) .rsc-feed-group,
-:global(.theme--dark) .rsc-feed-group { --group-bg: rgba(30, 36, 48, .88); --group-border: rgba(226, 232, 240, .14); }
-:global(body.v-theme--dark) .rsc-feed-group--tmdb,
-:global(.v-theme--dark) .rsc-feed-group--tmdb { --group-bg: rgba(37, 99, 235, .16); --group-border: rgba(96, 165, 250, .34); }
-:global(body.v-theme--dark) .rsc-feed-group--douban,
-:global(.v-theme--dark) .rsc-feed-group--douban { --group-bg: rgba(5, 150, 105, .16); --group-border: rgba(52, 211, 153, .32); }
-:global(body.v-theme--dark) .rsc-feed-group--mix,
-:global(.v-theme--dark) .rsc-feed-group--mix { --group-bg: rgba(124, 58, 237, .17); --group-border: rgba(167, 139, 250, .34); }
-:global(html.v-theme--dark) .rsc-check-card,
-:global(html[data-color-scheme="dark"]) .rsc-check-card,
-:global(html[data-theme="dark"]) .rsc-check-card,
-:global(body.dark) .rsc-check-card { background: rgba(30, 36, 48, .88); border-color: rgba(226, 232, 240, .14); }
- :global(body.v-theme--dark) .rsc-check-card,
-:global(.v-theme--dark) .rsc-check-card,
-:global(body.theme--dark) .rsc-check-card,
-:global(.theme--dark) .rsc-check-card { background: rgba(30, 36, 48, .88); border-color: rgba(226, 232, 240, .14); color: #eef2f7; }
-:global(html.v-theme--dark) .rsc-check-card:hover,
-:global(html.v-theme--dark) .rsc-check-card:has(input:checked),
-:global(html[data-color-scheme="dark"]) .rsc-check-card:hover,
-:global(html[data-color-scheme="dark"]) .rsc-check-card:has(input:checked),
-:global(html[data-theme="dark"]) .rsc-check-card:hover,
-:global(html[data-theme="dark"]) .rsc-check-card:has(input:checked),
-:global(body.dark) .rsc-check-card:hover,
-:global(body.dark) .rsc-check-card:has(input:checked) { background: color-mix(in srgb, var(--group-color, var(--rs-primary)) 16%, #1e2430); }
-:global(html.v-theme--dark) .rsc-check-card input[type='checkbox'],
-:global(html[data-color-scheme="dark"]) .rsc-check-card input[type='checkbox'],
-:global(html[data-theme="dark"]) .rsc-check-card input[type='checkbox'],
-:global(body.dark) .rsc-check-card input[type='checkbox'] { background: #202735; border-color: #64748b; }
-.rsc-root.rsc-root--dark .rsc-feed-group { --group-bg: rgba(30, 36, 48, .88); --group-border: rgba(226, 232, 240, .14); color: #eef2f7; }
-.rsc-root.rsc-root--dark .rsc-check-card { background: rgba(30, 36, 48, .88) !important; border-color: rgba(226, 232, 240, .14) !important; color: #eef2f7; }
-.rsc-root.rsc-root--dark .rsc-check-card:has(input:checked) { background: color-mix(in srgb, var(--group-color, #8b5cf6) 18%, #1e2430) !important; }
-.rsc-root.rsc-root--dark .rsc-check-desc { color: #aeb8c8; }
-:global(html.v-theme--dark) .rsc-field input,
-:global(html.v-theme--dark) .rsc-field select,
-:global(html.v-theme--dark) .rsc-field textarea,
-:global(html[data-color-scheme="dark"]) .rsc-field input,
-:global(html[data-color-scheme="dark"]) .rsc-field select,
-:global(html[data-color-scheme="dark"]) .rsc-field textarea,
-:global(html[data-theme="dark"]) .rsc-field input,
-:global(html[data-theme="dark"]) .rsc-field select,
-:global(html[data-theme="dark"]) .rsc-field textarea,
-:global(body.dark) .rsc-field input,
-:global(body.dark) .rsc-field select,
-:global(body.dark) .rsc-field textarea { background: #1d2430; color: #eef2f7; border-color: rgba(226, 232, 240, .16); }
+.rsc-root.rsc-root--dark .rsc-cat-panel { background: rgba(30, 36, 48, 0.72); border-color: rgba(226, 232, 240, 0.12); }
+.rsc-root.rsc-root--dark .rsc-check-card { background: #1d2432; border-color: rgba(226, 232, 240, 0.12); color: #eef2f7; }
+.rsc-root.rsc-root--dark .rsc-check-card.is-checked { background: color-mix(in srgb, var(--accent) 18%, #1d2432); border-color: color-mix(in srgb, var(--accent) 62%, rgba(226, 232, 240, 0.2)); }
+.rsc-root.rsc-root--dark .rsc-check-card input[type='checkbox'] { background: #242c3d; border-color: #64748b; }
+.rsc-root.rsc-root--dark .rsc-check-desc { color: #9aa5b5; }
+.rsc-root.rsc-root--dark .rsc-field input,
+.rsc-root.rsc-root--dark .rsc-field select,
+.rsc-root.rsc-root--dark .rsc-field textarea { background: #1d2430; color: #eef2f7; border-color: rgba(226, 232, 240, 0.16); }
 
-/* 运行总览，参考 MoviePilot 原生插件的流程卡片布局。 */
+/* 运行总览 */
 .rsc-overview { display: flex; flex-direction: column; gap: 14px; }
 .rsc-overview-flow, .rsc-overview-panel { border: 1px solid var(--rs-border); border-radius: 14px; background: var(--rs-soft); padding: 15px 16px; }
 .rsc-overview-heading { display: flex; align-items: center; justify-content: space-between; color: var(--rs-primary); font-size: 16px; font-weight: 700; }
-.rsc-overview-heading span { color: #059669; font-size: 11px; font-weight: 600; padding: 4px 9px; border-radius: 999px; background: rgba(16, 185, 129, .10); }
+.rsc-overview-heading span { color: #059669; font-size: 11px; font-weight: 600; padding: 4px 9px; border-radius: 999px; background: rgba(16, 185, 129, 0.10); }
 .rsc-flow-title { margin-top: 13px; margin-bottom: 7px; color: var(--rs-primary); font-size: 12px; font-weight: 700; }
 .rsc-flow-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .rsc-flow-row span { padding: 7px 12px; border: 1px solid var(--rs-border); border-radius: 999px; background: var(--rs-bg); color: var(--rs-fg); font-size: 12px; }
 .rsc-flow-row b { color: var(--rs-muted); font-size: 17px; font-weight: 500; }
 .rsc-overview-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.rsc-overview-stat { min-height: 96px; border: 1px solid var(--rs-border); border-radius: 13px; padding: 13px 14px; background: var(--rs-bg); box-shadow: 0 2px 8px rgba(15, 23, 42, .035); }
+.rsc-overview-stat { min-height: 96px; border: 1px solid var(--rs-border); border-radius: 13px; padding: 13px 14px; background: var(--rs-bg); box-shadow: 0 2px 8px rgba(15, 23, 42, 0.035); }
 .rsc-overview-stat small, .rsc-overview-stat span { display: block; color: var(--rs-muted); font-size: 11px; }
 .rsc-overview-stat strong { display: block; margin: 7px 0 3px; color: var(--rs-fg); font-size: 24px; line-height: 1; }
 .rsc-overview-stat strong em { font-size: 11px; font-style: normal; font-weight: 500; }

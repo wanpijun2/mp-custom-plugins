@@ -289,7 +289,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe.svg"
-    plugin_version = "3.4.3"
+    plugin_version = "3.4.4"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -842,21 +842,54 @@ class RankingSubscribe(_PluginBase):
             except Exception as exc:
                 logger.warning(f"[榜单订阅助手] 保存校准后的榜单状态失败：{sanitize_log_text(str(exc))}")
 
+    @staticmethod
+    def _preset_category(feed: Dict[str, Any]) -> str:
+        if feed.get("section") == SECTION_MOVIE:
+            return "movie"
+        fid = str(feed.get("id") or "").lower()
+        path = str(feed.get("path") or "").lower()
+        if "variety" in fid or "variety" in path:
+            return "variety"
+        if "anime" in fid or "animation" in fid or "bgm_" in fid or "animation" in path or "anime" in path:
+            return "anime"
+        return "tv"
+
     def api_presets(self) -> Dict[str, Any]:
         return self._resp(
             True,
             "ok",
             {
                 "movie": [
-                    {"value": f["id"], "title": f["name"], "desc": f.get("sort_desc", ""), "source": f.get("source", "")}
+                    {
+                        "value": f["id"],
+                        "title": f["name"],
+                        "desc": f.get("sort_desc", ""),
+                        "source": f.get("source", ""),
+                        "category": "movie",
+                        "bucket": "movie",
+                    }
                     for f in PRESET_MOVIE_FEEDS
                 ],
                 "tv": [
-                    {"value": f["id"], "title": f["name"], "desc": f.get("sort_desc", ""), "source": f.get("source", "")}
+                    {
+                        "value": f["id"],
+                        "title": f["name"],
+                        "desc": f.get("sort_desc", ""),
+                        "source": f.get("source", ""),
+                        "category": self._preset_category(f),
+                        "bucket": "tv",
+                    }
                     for f in PRESET_TV_FEEDS
                 ],
                 "bangumi": [
-                    {"value": f["id"], "title": f["name"], "desc": f.get("sort_desc", ""), "source": f.get("source", "")}
+                    {
+                        "value": f["id"],
+                        "title": f["name"],
+                        "desc": f.get("sort_desc", ""),
+                        "source": f.get("source", ""),
+                        "category": "anime",
+                        "bucket": "bangumi",
+                    }
                     for f in PRESET_BANGUMI_FEEDS
                 ],
             },

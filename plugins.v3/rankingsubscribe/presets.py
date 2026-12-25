@@ -607,14 +607,24 @@ PRESET_TV_FEEDS: List[Dict[str, Any]] = [
     *[
         {"id": f"douban_{key.replace('/', '_')}", "name": name, "section": SECTION_TV,
          "source": SOURCE_DOUBAN, "media_type": "tv", "path": f"/douban/{key}",
-         "sort_desc": f"豆瓣 {name}", "default_enabled": False,
-         "default_subscribe": True, "default_limit": 10}
-        for key, name in [
-            ("tv", "热门剧集"), ("tv/cn", "国产剧"), ("tv/us", "美剧"),
-            ("tv/kr", "韩剧"), ("tv/jp", "日剧"), ("animation", "热门动画"),
-            ("anime/cn", "国产动画"), ("anime/jp", "日本动画"),
-            ("variety", "热门综艺"), ("variety/cn", "国产综艺"),
-            ("tv/western", "欧美剧"), ("tv/jpkr", "日韩剧"),
+         "sort_desc": desc, "default_enabled": False,
+         "default_subscribe": default_sub, "default_limit": 10}
+        for key, name, desc, default_sub in [
+            ("tv", "热门剧集", "豆瓣实时热门剧集", True),
+            ("tv/soon", "即将上映剧集", "豆瓣待播新剧 · 谨慎自动订阅", False),
+            ("tv/chinese_weekly", "华语口碑剧集", "豆瓣一周华语口碑榜", True),
+            ("tv/global_weekly", "全球口碑剧集", "豆瓣一周全球口碑榜", True),
+            ("tv/cn", "国产剧", "豆瓣 国产剧", True),
+            ("tv/us", "美剧", "豆瓣 美剧", True),
+            ("tv/kr", "韩剧", "豆瓣 韩剧", True),
+            ("tv/jp", "日剧", "豆瓣 日剧", True),
+            ("animation", "热门动画", "豆瓣 热门动画", True),
+            ("anime/cn", "国产动画", "豆瓣 国产动画", True),
+            ("anime/jp", "日本动画", "豆瓣 日本动画", True),
+            ("variety", "热门综艺", "豆瓣 热门综艺", True),
+            ("variety/cn", "国产综艺", "豆瓣 国产综艺", True),
+            ("tv/western", "欧美剧", "豆瓣 欧美剧", True),
+            ("tv/jpkr", "日韩剧", "豆瓣 日韩剧", True),
         ]
     ],
     # 混合榜单，与 Worker 的 mixes 保持一致。
