@@ -101,55 +101,119 @@
         </div>
 
         <div class="rsc-content">
-          <!-- Tab 0: 运行总览 -->
+          <!-- Tab 0: 运行总览（多源榜单专属仪表盘） -->
           <div v-if="tab === 'overview'" class="rsc-overview">
-            <section class="rsc-overview-flow">
-              <div class="rsc-overview-heading">
-                <strong>运行链路</strong>
-                <span>{{ overviewState.refreshing ? '后台刷新进行中' : '当前运行正常' }}</span>
+            <!-- 顶部状态横幅 + 核心指标 -->
+            <section class="rsc-hero">
+              <div class="rsc-hero-main">
+                <div class="rsc-hero-status">
+                  <span
+                    class="rsc-hero-dot"
+                    :class="{
+                      'is-live': (overviewState.enabled || form.enabled) && !overviewState.refreshing,
+                      'is-busy': overviewState.refreshing,
+                    }"
+                  ></span>
+                  <span class="rsc-hero-badge">
+                    {{ overviewState.refreshing ? '后台刷新中' : (overviewState.enabled || form.enabled) ? '引擎运行中' : '插件未启用' }}
+                  </span>
+                  <span class="rsc-hero-mode">{{ form.auto_subscribe ? '自动订阅开' : '仅展示模式' }}</span>
+                </div>
+                <div class="rsc-hero-time">
+                  最近刷新：<b>{{ overviewState.lastTime || '尚未刷新' }}</b>
+                </div>
               </div>
-              <div class="rsc-flow-title">榜单订阅</div>
-              <div class="rsc-flow-row">
-                <span>榜单刷新</span><b>→</b><span>订阅观察</span><b>→</b><span>媒体识别</span><b>→</b><span>自动订阅</span><b>→</b><span>记录写入</span>
-              </div>
-              <div class="rsc-flow-title">定时任务</div>
-              <div class="rsc-flow-row">
-                <span>定时触发</span><b>→</b><span>读取榜单</span><b>→</b><span>跨榜去重</span><b>→</b><span>识别匹配</span><b>→</b><span>创建订阅</span>
+              <div class="rsc-hero-kpis">
+                <div class="rsc-kpi">
+                  <strong>{{ totalSelectedFeeds }}</strong>
+                  <span>已启榜单</span>
+                </div>
+                <div class="rsc-kpi rsc-kpi--ok">
+                  <strong>{{ overviewState.subscribedCount }}</strong>
+                  <span>本次新增</span>
+                </div>
+                <div class="rsc-kpi">
+                  <strong>{{ overviewState.existsCount }}</strong>
+                  <span>已存在</span>
+                </div>
+                <div class="rsc-kpi" :class="{ 'rsc-kpi--err': overviewState.failedCount > 0 }">
+                  <strong>{{ overviewState.failedCount }}</strong>
+                  <span>识别失败</span>
+                </div>
               </div>
             </section>
-            <div class="rsc-overview-stats">
-              <div class="rsc-overview-stat rsc-overview-stat--green">
-                <small>榜单订阅</small>
-                <strong>{{ overviewState.enabledFeeds }}<em> 个</em></strong>
-                <span>{{ overviewState.enabled ? '已启用' : '已停用' }}</span>
+
+            <!-- 中部：四大数据源分布（点击直达对应配置） -->
+            <section class="rsc-sources-block">
+              <div class="rsc-block-label">
+                <span>数据源分布</span>
+                <small>点击任意卡片快速配置对应榜单</small>
               </div>
-              <div class="rsc-overview-stat rsc-overview-stat--purple">
-                <small>新增订阅</small>
-                <strong>{{ overviewState.subscribedCount }}<em> 部</em></strong>
-                <span>最近一次刷新</span>
+              <div class="rsc-source-cards">
+                <button
+                  v-for="s in sourceSummaryCards"
+                  :key="s.key"
+                  type="button"
+                  class="rsc-src-card"
+                  :class="`rsc-src-card--${s.key}`"
+                  @click="switchTab(s.key)"
+                >
+                  <div class="rsc-src-card-top">
+                    <span class="rsc-src-dot"></span>
+                    <strong>{{ s.label }}</strong>
+                    <em>{{ s.selected }} / {{ s.total }}</em>
+                  </div>
+                  <div class="rsc-src-bar">
+                    <span :style="{ width: `${s.percent}%` }"></span>
+                  </div>
+                  <div class="rsc-src-tags">
+                    <span v-if="s.selected === 0" class="rsc-src-empty">点击开启 →</span>
+                    <span v-else v-for="t in s.breakdown" :key="t" class="rsc-src-tag">{{ t }}</span>
+                  </div>
+                </button>
               </div>
-              <div class="rsc-overview-stat rsc-overview-stat--blue">
-                <small>已存在</small>
-                <strong>{{ overviewState.existsCount }}<em> 部</em></strong>
-                <span>跳过重复订阅</span>
-              </div>
-              <div class="rsc-overview-stat rsc-overview-stat--orange">
-                <small>识别失败</small>
-                <strong>{{ overviewState.failedCount }}<em> 项</em></strong>
-                <span>可回到首页重试</span>
-              </div>
-            </div>
-            <div class="rsc-overview-panels">
-              <section class="rsc-overview-panel">
-                <h5>最近运行</h5>
-                <div class="rsc-overview-line"><span>最后刷新</span><b>{{ overviewState.lastTime || '尚未刷新' }}</b></div>
-                <div class="rsc-overview-line"><span>运行记录</span><b>{{ overviewState.historyCount }} 次</b></div>
-                <div class="rsc-overview-line"><span>刷新模式</span><b>{{ form.schedule_enabled ? '定时刷新已开启' : '手动刷新' }}</b></div>
+            </section>
+
+            <!-- 底部：运行快照 + 保护机制 -->
+            <div class="rsc-bento">
+              <section class="rsc-bento-card">
+                <h5>运行快照</h5>
+                <div class="rsc-kv">
+                  <span>Worker 连接</span>
+                  <b :class="form.worker_base_url ? 'is-ok' : 'is-warn'">
+                    {{ form.worker_base_url ? '已配置' : '待填写域名' }}
+                  </b>
+                </div>
+                <div class="rsc-kv">
+                  <span>定时计划</span>
+                  <code>{{ form.schedule_enabled ? (form.cron || '0 8 * * *') : '仅手动刷新' }}</code>
+                </div>
+                <div class="rsc-kv">
+                  <span>识别引擎</span>
+                  <b>4 线程并发</b>
+                </div>
+                <div class="rsc-kv">
+                  <span>累计刷新</span>
+                  <b>{{ overviewState.historyCount }} 次</b>
+                </div>
               </section>
-              <section class="rsc-overview-panel">
-                <h5>处理说明</h5>
-                <p>插件先抓取榜单，再进行跨榜去重和 MoviePilot 媒体识别。已入库、已订阅或曾手动取消的条目不会重复自动回订。</p>
-                <p>修改榜单范围后点击底部“保存配置”，下一次刷新时生效。</p>
+
+              <section class="rsc-bento-card">
+                <h5>防重与保护机制</h5>
+                <ul class="rsc-guard-list">
+                  <li>
+                    <span class="rsc-guard-ico">✓</span>
+                    <div><strong>跨榜自动去重</strong><small>多榜命中同一作品时自动合并，不重复创建订阅</small></div>
+                  </li>
+                  <li>
+                    <span class="rsc-guard-ico">✓</span>
+                    <div><strong>取消订阅保护</strong><small>手动取消的影片与已播季不会在定时刷新时回订</small></div>
+                  </li>
+                  <li>
+                    <span class="rsc-guard-ico">✓</span>
+                    <div><strong>媒体库实时校准</strong><small>打开海报页即刻核对媒体库与订阅表，精准区分状态</small></div>
+                  </li>
+                </ul>
               </section>
             </div>
           </div>
@@ -588,6 +652,40 @@ function sourceSelectedCount(sourceKey) {
 
 const selectedBgmItems = computed(() => {
   return (presets.bangumi || []).filter(item => form.enabled_bgm_feeds.includes(item.value))
+})
+
+const totalSelectedFeeds = computed(() => {
+  return (
+    form.enabled_movie_feeds.length +
+    form.enabled_tv_feeds.length +
+    (form.bgm_enabled ? form.enabled_bgm_feeds.length : 0)
+  )
+})
+
+const sourceSummaryCards = computed(() => {
+  return sourceTabs.map(st => {
+    const items = sourceItems(st.key)
+    const total = items.length
+    const selected = sourceSelectedCount(st.key)
+    const percent = total > 0 ? Math.min(100, Math.round((selected / total) * 100)) : 0
+    const breakdown = []
+    if (st.key === 'bangumi') {
+      if (selected > 0) breakdown.push(`番剧 ${selected}`)
+    } else {
+      for (const def of categoryDefs) {
+        const cnt = items.filter(it => it.category === def.key && isFeedSelected(it)).length
+        if (cnt > 0) breakdown.push(`${def.label} ${cnt}`)
+      }
+    }
+    return {
+      key: st.key,
+      label: st.label,
+      selected,
+      total,
+      percent,
+      breakdown,
+    }
+  })
 })
 
 const currentSourceCategories = computed(() => {
@@ -1217,31 +1315,170 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 .rsc-root.rsc-root--dark .rsc-field select,
 .rsc-root.rsc-root--dark .rsc-field textarea { background: #1d2430; color: #eef2f7; border-color: rgba(226, 232, 240, 0.16); }
 
-/* 运行总览 */
+/* 运行总览（多源榜单专属仪表盘） */
 .rsc-overview { display: flex; flex-direction: column; gap: 14px; }
-.rsc-overview-flow, .rsc-overview-panel { border: 1px solid var(--rs-border); border-radius: 14px; background: var(--rs-soft); padding: 15px 16px; }
-.rsc-overview-heading { display: flex; align-items: center; justify-content: space-between; color: var(--rs-primary); font-size: 16px; font-weight: 700; }
-.rsc-overview-heading span { color: #059669; font-size: 11px; font-weight: 600; padding: 4px 9px; border-radius: 999px; background: rgba(16, 185, 129, 0.10); }
-.rsc-flow-title { margin-top: 13px; margin-bottom: 7px; color: var(--rs-primary); font-size: 12px; font-weight: 700; }
-.rsc-flow-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.rsc-flow-row span { padding: 7px 12px; border: 1px solid var(--rs-border); border-radius: 999px; background: var(--rs-bg); color: var(--rs-fg); font-size: 12px; }
-.rsc-flow-row b { color: var(--rs-muted); font-size: 17px; font-weight: 500; }
-.rsc-overview-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.rsc-overview-stat { min-height: 96px; border: 1px solid var(--rs-border); border-radius: 13px; padding: 13px 14px; background: var(--rs-bg); box-shadow: 0 2px 8px rgba(15, 23, 42, 0.035); }
-.rsc-overview-stat small, .rsc-overview-stat span { display: block; color: var(--rs-muted); font-size: 11px; }
-.rsc-overview-stat strong { display: block; margin: 7px 0 3px; color: var(--rs-fg); font-size: 24px; line-height: 1; }
-.rsc-overview-stat strong em { font-size: 11px; font-style: normal; font-weight: 500; }
-.rsc-overview-stat--green { border-top: 3px solid #10b981; }
-.rsc-overview-stat--purple { border-top: 3px solid #8b5cf6; }
-.rsc-overview-stat--blue { border-top: 3px solid #3b82f6; }
-.rsc-overview-stat--orange { border-top: 3px solid #f59e0b; }
-.rsc-overview-panels { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.rsc-overview-panel { background: var(--rs-bg); }
-.rsc-overview-panel h5 { margin: 0 0 10px; color: var(--rs-primary); font-size: 14px; }
-.rsc-overview-panel p { margin: 6px 0; color: var(--rs-muted); font-size: 11px; line-height: 1.6; }
-.rsc-overview-line { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--rs-border); color: var(--rs-muted); font-size: 11px; }
-.rsc-overview-line:last-child { border-bottom: 0; }
-.rsc-overview-line b { color: var(--rs-fg); font-weight: 600; text-align: right; }
-@media (max-width: 850px) { .rsc-overview-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 560px) { .rsc-overview-stats, .rsc-overview-panels { grid-template-columns: 1fr; } .rsc-flow-row { gap: 5px; } .rsc-flow-row span { padding: 6px 9px; } }
+
+.rsc-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--rs-primary) 22%, var(--rs-border));
+  background: linear-gradient(125deg, color-mix(in srgb, var(--rs-primary) 9%, var(--rs-bg)), var(--rs-bg) 58%, color-mix(in srgb, #10b981 6%, var(--rs-bg)));
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+.rsc-hero-main { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.rsc-hero-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rsc-hero-dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; }
+.rsc-hero-dot.is-live { background: #10b981; box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.18); }
+.rsc-hero-dot.is-busy { background: var(--rs-primary); box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.22); }
+.rsc-hero-badge { font-size: 14px; font-weight: 700; color: var(--rs-fg); }
+.rsc-hero-mode {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--rs-soft);
+  color: var(--rs-muted);
+  border: 1px solid var(--rs-border);
+}
+.rsc-hero-time { font-size: 12px; color: var(--rs-muted); }
+.rsc-hero-time b { color: var(--rs-fg); font-weight: 600; }
+
+.rsc-hero-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(64px, auto));
+  gap: 0;
+  flex-shrink: 0;
+  background: var(--rs-bg);
+  border: 1px solid var(--rs-border);
+  border-radius: 12px;
+  padding: 8px 4px;
+}
+.rsc-kpi {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 2px 14px;
+  border-right: 1px solid var(--rs-border);
+}
+.rsc-kpi:last-child { border-right: 0; }
+.rsc-kpi strong { font-size: 20px; font-weight: 750; line-height: 1.15; color: var(--rs-fg); }
+.rsc-kpi span { font-size: 10px; color: var(--rs-muted); margin-top: 2px; white-space: nowrap; }
+.rsc-kpi--ok strong { color: #10b981; }
+.rsc-kpi--err strong { color: #ef4444; }
+
+.rsc-sources-block { display: flex; flex-direction: column; gap: 9px; }
+.rsc-block-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.rsc-block-label span { font-size: 13px; font-weight: 700; color: var(--rs-fg); }
+.rsc-block-label small { font-size: 11px; color: var(--rs-muted); }
+
+.rsc-source-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.rsc-src-card {
+  --src-c: var(--rs-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+  padding: 12px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--rs-border);
+  background: var(--rs-bg);
+  cursor: pointer;
+  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+.rsc-src-card--tmdb { --src-c: #2563eb; }
+.rsc-src-card--douban { --src-c: #059669; }
+.rsc-src-card--mix { --src-c: #7c3aed; }
+.rsc-src-card--bangumi { --src-c: #7e57c2; }
+.rsc-src-card:hover {
+  border-color: color-mix(in srgb, var(--src-c) 50%, var(--rs-border));
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--src-c) 12%, transparent);
+  transform: translateY(-1px);
+}
+.rsc-src-card-top { display: flex; align-items: center; gap: 7px; }
+.rsc-src-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--src-c); flex: 0 0 8px; }
+.rsc-src-card-top strong { font-size: 13px; font-weight: 700; color: var(--rs-fg); flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rsc-src-card-top em { font-style: normal; font-size: 11px; font-weight: 600; color: var(--rs-muted); }
+.rsc-src-bar { height: 4px; border-radius: 999px; background: var(--rs-soft); overflow: hidden; }
+.rsc-src-bar span { display: block; height: 100%; border-radius: 999px; background: var(--src-c); transition: width 0.25s ease; }
+.rsc-src-tags { display: flex; flex-wrap: wrap; gap: 4px; min-height: 20px; align-items: center; }
+.rsc-src-tag {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--src-c);
+  background: color-mix(in srgb, var(--src-c) 10%, var(--rs-bg));
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+.rsc-src-empty { font-size: 11px; color: var(--rs-muted); }
+
+.rsc-bento { display: grid; grid-template-columns: 0.9fr 1.1fr; gap: 12px; }
+.rsc-bento-card {
+  border: 1px solid var(--rs-border);
+  border-radius: 13px;
+  background: var(--rs-bg);
+  padding: 14px 16px;
+}
+.rsc-bento-card h5 { margin: 0 0 10px; font-size: 13px; font-weight: 700; color: var(--rs-fg); }
+.rsc-kv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--rs-border);
+  font-size: 12px;
+  color: var(--rs-muted);
+}
+.rsc-kv:last-child { border-bottom: 0; padding-bottom: 0; }
+.rsc-kv b { color: var(--rs-fg); font-weight: 600; }
+.rsc-kv b.is-ok { color: #059669; }
+.rsc-kv b.is-warn { color: #d97706; }
+.rsc-kv code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--rs-soft);
+  color: var(--rs-fg);
+}
+
+.rsc-guard-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
+.rsc-guard-list li { display: flex; align-items: flex-start; gap: 9px; }
+.rsc-guard-ico {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgba(16, 185, 129, 0.13);
+  color: #059669;
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+.rsc-guard-list strong { display: block; font-size: 12px; font-weight: 650; color: var(--rs-fg); line-height: 1.3; }
+.rsc-guard-list small { display: block; font-size: 11px; color: var(--rs-muted); margin-top: 2px; line-height: 1.4; }
+
+.rsc-root.rsc-root--dark .rsc-hero {
+  background: linear-gradient(125deg, rgba(99, 102, 241, 0.16), #1a2130 58%, rgba(16, 185, 129, 0.10));
+}
+.rsc-root.rsc-root--dark .rsc-hero-kpis,
+.rsc-root.rsc-root--dark .rsc-src-card,
+.rsc-root.rsc-root--dark .rsc-bento-card { background: #1a2130; border-color: rgba(226, 232, 240, 0.12); }
+
+@media (max-width: 960px) {
+  .rsc-hero { flex-direction: column; align-items: stretch; }
+  .rsc-source-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .rsc-bento { grid-template-columns: 1fr; }
+  .rsc-hero-kpis { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .rsc-kpi { border-right: 0; }
+}
 </style>
