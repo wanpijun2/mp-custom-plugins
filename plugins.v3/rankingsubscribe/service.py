@@ -2,6 +2,7 @@
 榜单订阅助手 - 核心刷新、过滤、去重、媒体识别与订阅引擎
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Set, Tuple
@@ -351,11 +352,20 @@ class RankingSyncService:
                     continue
 
                 raw_items = raw_items[: max(1, feed.limit)]
-                if feed.source == "douban":
-                    self._fill_missing_douban_posters(raw_items, timeout=timeout)
                 record.fetched_count = len(raw_items)
 
-                for item in raw_items:
+                # 先并发执行媒体识别（最多 4 并发），拿到结果后再按原榜顺序去重、判定状态与创建订阅
+                eff_min_rating = bgm_min_rating if feed.source == SOURCE_BANGUMI else min_rating
+                eff_min_votes = bgm_min_votes if feed.source == SOURCE_BANGUMI else min_votes
+                pre_recognized = self._batch_recognize_items(
+                    raw_items=raw_items,
+                    seen_map=seen_map,
+                    only_movie=only_movie,
+                    min_rating=eff_min_rating,
+                    min_votes=eff_min_votes,
+                )
+
+                for idx, item in enumerate(raw_items):
                     self._process_single_item(
                         item=item,
                         feed=feed,
@@ -364,12 +374,25 @@ class RankingSyncService:
                         pending_confirm=pending_confirm,
                         failed_items=failed_items,
                         only_movie=only_movie,
-                        min_rating=bgm_min_rating if feed.source == SOURCE_BANGUMI else min_rating,
-                        min_votes=bgm_min_votes if feed.source == SOURCE_BANGUMI else min_votes,
+                        min_rating=eff_min_rating,
+                        min_votes=eff_min_votes,
                         prev_sub_keys=prev_sub_keys,
                         newly_sub_keys=newly_sub_keys,
+                        pre_recognized=pre_recognized.get(idx),
+                        has_pre_recognized=(idx in pre_recognized),
                     )
                     record.items.append(item.to_dict())
+
+                # 仅对识别后仍缺封面的豆瓣条目做少量兜底补图，不再在识别前串行阻塞
+                if feed.source == "douban":
+                    missing_poster = [
+                        it for it in raw_items if not it.poster and str(it.douban_id or "").strip()
+                    ]
+                    if missing_poster:
+                        self._fill_missing_douban_posters(missing_poster, timeout=timeout)
+                        for it, rec_dict in zip(raw_items, record.items):
+                            if it.poster and not rec_dict.get("poster"):
+                                rec_dict["poster"] = it.poster
 
             except Exception as exc:
                 record.error = f"榜单处理异常：{sanitize_log_text(str(exc))}"
@@ -395,6 +418,46 @@ class RankingSyncService:
             "newly_subscribed_keys": newly_sub_keys,
         }
         return summary
+
+    def _batch_recognize_items(
+        self,
+        raw_items: List[RankingItem],
+        seen_map: Dict[str, RankingItem],
+        only_movie: bool,
+        min_rating: Optional[float],
+        min_votes: Optional[int],
+    ) -> Dict[int, Optional[Dict[str, Any]]]:
+        """并发调用 bridge.recognize 提速（单榜最多 4 并发），不改变后续串行去重与订阅顺序。"""
+        candidates: List[Tuple[int, RankingItem]] = []
+        for idx, item in enumerate(raw_items):
+            if only_movie and item.media_type != "movie":
+                continue
+            if min_rating and item.rating is not None and item.rating < min_rating:
+                continue
+            if min_votes and item.rating_count is not None and item.rating_count < min_votes:
+                continue
+            if self._find_duplicate(item, seen_map) is not None:
+                continue
+            candidates.append((idx, item))
+
+        if len(candidates) <= 1:
+            return {}
+
+        results: Dict[int, Optional[Dict[str, Any]]] = {}
+
+        def _worker(pair: Tuple[int, RankingItem]) -> Tuple[int, Optional[Dict[str, Any]]]:
+            idx, it = pair
+            try:
+                return idx, self.bridge.recognize(it)
+            except Exception as exc:
+                self._log("warning", f"并发识别「{it.title}」异常：{exc}")
+                return idx, None
+
+        workers = min(4, len(candidates))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for idx, rec in pool.map(_worker, candidates):
+                results[idx] = rec
+        return results
 
     def _fill_missing_douban_posters(self, items: List[RankingItem], timeout: int = 15) -> None:
         """为没有 poster 的豆瓣条目补取封面，失败时保留原条目继续处理。"""
@@ -440,6 +503,8 @@ class RankingSyncService:
         min_votes: Optional[int],
         prev_sub_keys: Optional[Set[str]] = None,
         newly_sub_keys: Optional[List[str]] = None,
+        pre_recognized: Optional[Dict[str, Any]] = None,
+        has_pre_recognized: bool = False,
     ) -> None:
         # 1. 类型过滤
         if only_movie and item.media_type != "movie":
@@ -471,8 +536,8 @@ class RankingSyncService:
             record.exists_count += 1
             return
 
-        # 4. 调用 MoviePilot 标准媒体识别
-        recognized = self.bridge.recognize(item)
+        # 4. 调用 MoviePilot 标准媒体识别（优先复用并发预识别结果）
+        recognized = pre_recognized if has_pre_recognized else self.bridge.recognize(item)
         if not recognized:
             if feed.source == SOURCE_BANGUMI:
                 item.status = "pending_confirm"

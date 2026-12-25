@@ -630,7 +630,7 @@ function startPolling() {
       showToast('榜单刷新完成，已自动更新最新海报', 'success')
       stopPolling()
     }
-  }, 2500)
+  }, 1200)
 }
 
 function stopPolling() {
