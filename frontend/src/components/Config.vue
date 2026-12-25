@@ -58,16 +58,32 @@
 
       <main class="rsc-main">
         <div class="rsc-section-head">
-          <div>
-            <h4>{{ currentTabMeta.label }}</h4>
-            <p>{{ currentTabMeta.desc }}</p>
+          <div class="rsc-section-top">
+            <div>
+              <h4>{{ currentTabMeta.label }}</h4>
+              <p>{{ currentTabMeta.desc }}</p>
+            </div>
+            <div v-if="isSourceListTab" class="rsc-head-right">
+              <span class="rsc-selected-pill">
+                已选 <b>{{ sourceSelectedCount(tab) }}</b> / {{ sourceTotalCount(tab) }}
+              </span>
+              <button
+                v-if="activeCategory === 'all' && visibleCategoryGroups.length > 1"
+                type="button"
+                class="rsc-collapse-all-btn"
+                @click="toggleAllCategories"
+              >
+                {{ allVisibleCollapsed ? '全部展开' : '全部收起' }}
+              </button>
+            </div>
           </div>
-          <div v-if="isSourceListTab" class="rsc-head-tools">
+
+          <div v-if="isSourceListTab" class="rsc-cat-bar-row">
             <div class="rsc-cat-pills">
               <button
                 class="rsc-cat-pill rsc-cat-pill--all"
                 :class="{ 'is-active': activeCategory === 'all' }"
-                @click="activeCategory = 'all'"
+                @click="selectCategory('all')"
               >
                 全部
               </button>
@@ -76,16 +92,13 @@
                 :key="cat.key"
                 class="rsc-cat-pill"
                 :class="[`rsc-cat-pill--${cat.key}`, { 'is-active': activeCategory === cat.key }]"
-                @click="activeCategory = cat.key"
+                @click="selectCategory(cat.key)"
               >
                 <span class="rsc-cat-pill-dot"></span>
                 <span>{{ cat.label }}</span>
                 <em v-if="cat.selected > 0" class="rsc-cat-pill-num">{{ cat.selected }}</em>
               </button>
             </div>
-            <span class="rsc-selected-pill">
-              已选 <b>{{ sourceSelectedCount(tab) }}</b> / {{ sourceTotalCount(tab) }}
-            </span>
           </div>
         </div>
 
@@ -224,7 +237,7 @@
             </div>
           </div>
 
-          <!-- Tab 2/3/4: TMDB / 豆瓣 / 混合 按媒体分类展示（支持折叠） -->
+          <!-- Tab 2/3/4: TMDB / 豆瓣 / 混合 按媒体分类展示（支持折叠与已选预览） -->
           <div v-else-if="isSourceListTab" class="rsc-feed-groups" :class="`rsc-theme--${tab}`">
             <section
               v-for="cat in visibleCategoryGroups"
@@ -240,6 +253,23 @@
                     {{ cat.selected }} / {{ cat.items.length }}
                   </span>
                 </div>
+
+                <div v-if="isCatCollapsed(cat.key)" class="rsc-cat-preview">
+                  <template v-if="cat.selectedItems.length">
+                    <span
+                      v-for="sel in cat.selectedItems.slice(0, 3)"
+                      :key="sel.value"
+                      class="rsc-preview-tag"
+                    >
+                      {{ sel.title }}
+                    </span>
+                    <span v-if="cat.selectedItems.length > 3" class="rsc-preview-more">
+                      +{{ cat.selectedItems.length - 3 }}
+                    </span>
+                  </template>
+                  <span v-else class="rsc-preview-empty">暂未启用</span>
+                </div>
+
                 <div class="rsc-cat-ops">
                   <button
                     v-if="cat.selected > 0"
@@ -247,37 +277,36 @@
                     class="rsc-cat-clear"
                     @click.stop="clearCategory(cat.items)"
                   >
-                    清空本类
+                    清空
                   </button>
-                  <button
-                    type="button"
-                    class="rsc-cat-chevron"
-                    :class="{ 'is-collapsed': isCatCollapsed(cat.key) }"
-                    :aria-label="isCatCollapsed(cat.key) ? '展开分类' : '折叠分类'"
-                  >
-                    ⌄
-                  </button>
+                  <span class="rsc-cat-chevron" :class="{ 'is-collapsed': isCatCollapsed(cat.key) }" aria-hidden="true">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="6 9 12 15 18 9" />
+                    </svg>
+                  </span>
                 </div>
               </div>
-              <div v-show="!isCatCollapsed(cat.key)" class="rsc-check-grid">
-                <label
-                  v-for="opt in cat.items"
-                  :key="opt.value"
-                  class="rsc-check-card"
-                  :class="{ 'is-checked': isFeedSelected(opt) }"
-                >
-                  <input
-                    type="checkbox"
-                    class="rsc-sr-checkbox"
-                    :checked="isFeedSelected(opt)"
-                    @change="toggleFeed(opt)"
-                  />
-                  <div class="rsc-check-body">
-                    <div class="rsc-check-name" :title="opt.title">{{ opt.title }}</div>
-                    <div class="rsc-check-desc" :title="opt.desc">{{ opt.desc }}</div>
-                  </div>
-                  <span class="rsc-check-circle" aria-hidden="true"></span>
-                </label>
+              <div v-show="!isCatCollapsed(cat.key)" class="rsc-cat-body">
+                <div class="rsc-check-grid">
+                  <label
+                    v-for="opt in cat.items"
+                    :key="opt.value"
+                    class="rsc-check-card"
+                    :class="{ 'is-checked': isFeedSelected(opt) }"
+                  >
+                    <input
+                      type="checkbox"
+                      class="rsc-sr-checkbox"
+                      :checked="isFeedSelected(opt)"
+                      @change="toggleFeed(opt)"
+                    />
+                    <div class="rsc-check-body">
+                      <div class="rsc-check-name" :title="opt.title">{{ opt.title }}</div>
+                      <div class="rsc-check-desc" :title="opt.desc">{{ opt.desc }}</div>
+                    </div>
+                    <span class="rsc-check-circle" aria-hidden="true"></span>
+                  </label>
+                </div>
               </div>
             </section>
           </div>
@@ -319,31 +348,41 @@
                     {{ form.enabled_bgm_feeds.length }} / {{ presets.bangumi.length }}
                   </span>
                 </div>
+                <div v-if="isCatCollapsed('bgm_anime')" class="rsc-cat-preview">
+                  <template v-if="selectedBgmItems.length">
+                    <span v-for="sel in selectedBgmItems.slice(0, 3)" :key="sel.value" class="rsc-preview-tag">
+                      {{ sel.title }}
+                    </span>
+                    <span v-if="selectedBgmItems.length > 3" class="rsc-preview-more">
+                      +{{ selectedBgmItems.length - 3 }}
+                    </span>
+                  </template>
+                  <span v-else class="rsc-preview-empty">暂未启用</span>
+                </div>
                 <div class="rsc-cat-ops">
-                  <button
-                    type="button"
-                    class="rsc-cat-chevron"
-                    :class="{ 'is-collapsed': isCatCollapsed('bgm_anime') }"
-                    :aria-label="isCatCollapsed('bgm_anime') ? '展开分类' : '折叠分类'"
-                  >
-                    ⌄
-                  </button>
+                  <span class="rsc-cat-chevron" :class="{ 'is-collapsed': isCatCollapsed('bgm_anime') }" aria-hidden="true">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="6 9 12 15 18 9" />
+                    </svg>
+                  </span>
                 </div>
               </div>
-              <div v-show="!isCatCollapsed('bgm_anime')" class="rsc-check-grid">
-                <label
-                  v-for="opt in presets.bangumi"
-                  :key="opt.value"
-                  class="rsc-check-card"
-                  :class="{ 'is-checked': form.enabled_bgm_feeds.includes(opt.value) }"
-                >
-                  <input v-model="form.enabled_bgm_feeds" type="checkbox" class="rsc-sr-checkbox" :value="opt.value" />
-                  <div class="rsc-check-body">
-                    <div class="rsc-check-name" :title="opt.title">{{ opt.title }}</div>
-                    <div class="rsc-check-desc" :title="opt.desc">{{ opt.desc }}</div>
-                  </div>
-                  <span class="rsc-check-circle" aria-hidden="true"></span>
-                </label>
+              <div v-show="!isCatCollapsed('bgm_anime')" class="rsc-cat-body">
+                <div class="rsc-check-grid">
+                  <label
+                    v-for="opt in presets.bangumi"
+                    :key="opt.value"
+                    class="rsc-check-card"
+                    :class="{ 'is-checked': form.enabled_bgm_feeds.includes(opt.value) }"
+                  >
+                    <input v-model="form.enabled_bgm_feeds" type="checkbox" class="rsc-sr-checkbox" :value="opt.value" />
+                    <div class="rsc-check-body">
+                      <div class="rsc-check-name" :title="opt.title">{{ opt.title }}</div>
+                      <div class="rsc-check-desc" :title="opt.desc">{{ opt.desc }}</div>
+                    </div>
+                    <span class="rsc-check-circle" aria-hidden="true"></span>
+                  </label>
+                </div>
               </div>
             </section>
           </div>
@@ -395,6 +434,24 @@ function isCatCollapsed(catKey) {
 function toggleCatCollapse(catKey) {
   const k = catCollapseKey(catKey)
   collapsedCats[k] = !collapsedCats[k]
+}
+
+function selectCategory(catKey) {
+  activeCategory.value = catKey
+  if (catKey !== 'all') {
+    collapsedCats[catCollapseKey(catKey)] = false
+  }
+}
+
+const allVisibleCollapsed = computed(() => {
+  return visibleCategoryGroups.value.length > 0 && visibleCategoryGroups.value.every(g => isCatCollapsed(g.key))
+})
+
+function toggleAllCategories() {
+  const target = !allVisibleCollapsed.value
+  for (const g of visibleCategoryGroups.value) {
+    collapsedCats[catCollapseKey(g.key)] = target
+  }
 }
 
 const generalTabs = [
@@ -531,15 +588,21 @@ function sourceSelectedCount(sourceKey) {
   return sourceItems(sourceKey).filter(item => isFeedSelected(item)).length
 }
 
+const selectedBgmItems = computed(() => {
+  return (presets.bangumi || []).filter(item => form.enabled_bgm_feeds.includes(item.value))
+})
+
 const currentSourceCategories = computed(() => {
   const items = sourceItems(tab.value)
   return categoryDefs
     .map(def => {
       const catItems = items.filter(item => item.category === def.key)
+      const selectedItems = catItems.filter(item => isFeedSelected(item))
       return {
         ...def,
         items: catItems,
-        selected: catItems.filter(item => isFeedSelected(item)).length,
+        selectedItems,
+        selected: selectedItems.length,
       }
     })
     .filter(group => group.items.length > 0)
@@ -720,37 +783,55 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 .rsc-main { min-width: 0; display: flex; flex-direction: column; }
 .rsc-section-head {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: 10px;
   margin: 0 0 12px;
 }
-.rsc-section-head h4 { margin: 0; font-size: 17px; font-weight: 700; }
-.rsc-section-head p { margin: 3px 0 0; color: var(--rs-muted); font-size: 12px; }
-
-.rsc-head-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.rsc-cat-pills {
+.rsc-section-top {
   display: flex;
   align-items: center;
-  gap: 5px;
+  justify-content: space-between;
+  gap: 12px;
+}
+.rsc-section-head h4 { margin: 0; font-size: 17px; font-weight: 700; }
+.rsc-section-head p { margin: 2px 0 0; color: var(--rs-muted); font-size: 12px; }
+
+.rsc-head-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.rsc-collapse-all-btn {
+  border: 1px solid var(--rs-border);
+  background: var(--rs-bg);
+  color: var(--rs-muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.rsc-collapse-all-btn:hover { color: var(--rs-fg); border-color: color-mix(in srgb, var(--rs-fg) 24%, transparent); background: var(--rs-soft); }
+
+.rsc-cat-bar-row { display: flex; align-items: center; }
+.rsc-cat-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   background: var(--rs-soft);
   padding: 4px;
-  border-radius: 999px;
+  border-radius: 12px;
   border: 1px solid var(--rs-border);
 }
 .rsc-cat-pill {
   --pill-color: var(--rs-primary);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--rs-muted);
   font-size: 12px;
   font-weight: 600;
-  padding: 4px 11px;
-  border-radius: 999px;
+  padding: 5px 12px;
+  border-radius: 9px;
   cursor: pointer;
   transition: all 0.16s ease;
 }
@@ -763,7 +844,7 @@ onBeforeUnmount(() => themeObserver?.disconnect())
   height: 6px;
   border-radius: 50%;
   background: var(--pill-color);
-  opacity: 0.78;
+  opacity: 0.8;
 }
 .rsc-cat-pill-num {
   font-style: normal;
@@ -785,31 +866,35 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 .rsc-selected-pill {
   font-size: 12px;
   color: var(--rs-muted);
-  padding: 4px 10px;
+  padding: 4px 11px;
   border-radius: 999px;
   background: var(--rs-soft);
+  border: 1px solid var(--rs-border);
 }
 .rsc-selected-pill b { color: var(--rs-fg); }
 
 .rsc-content {
-  height: 520px;
-  max-height: calc(100vh - 260px);
+  height: 500px;
+  max-height: calc(100vh - 280px);
   box-sizing: border-box;
   overflow-y: auto;
   padding: 2px 4px 4px 0;
   scrollbar-gutter: stable;
 }
 
-.rsc-feed-groups { display: flex; flex-direction: column; gap: 12px; }
+.rsc-feed-groups { display: flex; flex-direction: column; gap: 11px; }
 .rsc-cat-panel {
   --cat-color: var(--accent);
   border: 1px solid var(--rs-border);
   border-radius: 14px;
-  background: var(--rs-soft);
-  padding: 12px 14px 14px;
-  transition: padding 0.16s ease;
+  background: var(--rs-bg);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.035);
+  overflow: hidden;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
-.rsc-cat-panel.is-collapsed { padding-bottom: 12px; }
+.rsc-cat-panel:hover {
+  border-color: color-mix(in srgb, var(--cat-color) 28%, var(--rs-border));
+}
 .rsc-cat--movie { --cat-color: #3b82f6; }
 .rsc-cat--tv { --cat-color: #0d9488; }
 .rsc-cat--anime { --cat-color: #8b5cf6; }
@@ -818,13 +903,14 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 .rsc-cat-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  margin-bottom: 11px;
+  gap: 12px;
+  padding: 13px 15px;
   cursor: pointer;
   user-select: none;
+  transition: background 0.15s ease;
 }
-.rsc-cat-panel.is-collapsed .rsc-cat-head { margin-bottom: 0; }
-.rsc-cat-title { display: flex; align-items: center; gap: 8px; }
+.rsc-cat-head:hover { background: var(--rs-soft); }
+.rsc-cat-title { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .rsc-cat-bar { width: 3.5px; height: 15px; border-radius: 999px; background: var(--cat-color); }
 .rsc-cat-title strong { font-size: 14px; font-weight: 700; color: var(--rs-fg); }
 .rsc-cat-meta {
@@ -833,42 +919,78 @@ onBeforeUnmount(() => themeObserver?.disconnect())
   color: var(--rs-muted);
   padding: 1px 8px;
   border-radius: 999px;
-  background: var(--rs-bg);
+  background: var(--rs-soft);
   border: 1px solid var(--rs-border);
 }
 .rsc-cat-meta.has-selected {
   color: var(--cat-color);
   border-color: color-mix(in srgb, var(--cat-color) 32%, transparent);
-  background: color-mix(in srgb, var(--cat-color) 9%, var(--rs-bg));
+  background: color-mix(in srgb, var(--cat-color) 10%, var(--rs-bg));
 }
-.rsc-cat-ops { display: flex; align-items: center; gap: 6px; }
+
+.rsc-cat-preview {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+.rsc-preview-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--cat-color);
+  background: color-mix(in srgb, var(--cat-color) 9%, var(--rs-bg));
+  border: 1px solid color-mix(in srgb, var(--cat-color) 24%, transparent);
+  padding: 2px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rsc-preview-more {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--rs-muted);
+  white-space: nowrap;
+}
+.rsc-preview-empty {
+  font-size: 11px;
+  color: var(--rs-muted);
+  opacity: 0.72;
+}
+
+.rsc-cat-ops { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-shrink: 0; }
 .rsc-cat-clear {
   border: 0;
   background: transparent;
   color: var(--rs-muted);
   font-size: 11px;
+  font-weight: 600;
   cursor: pointer;
-  padding: 2px 7px;
+  padding: 3px 8px;
   border-radius: 6px;
 }
 .rsc-cat-clear:hover { color: #ef4444; background: rgba(239, 68, 68, 0.08); }
 .rsc-cat-chevron {
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
   color: var(--rs-muted);
-  font-size: 15px;
-  line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
-  transition: transform 0.18s ease, background 0.15s ease, color 0.15s ease;
+  transition: transform 0.2s ease, background 0.15s ease, color 0.15s ease;
 }
 .rsc-cat-head:hover .rsc-cat-chevron { background: var(--rs-bg); color: var(--rs-fg); }
 .rsc-cat-chevron.is-collapsed { transform: rotate(-90deg); }
+
+.rsc-cat-body {
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--rs-border);
+  background: var(--rs-soft);
+}
 
 .rsc-check-grid {
   display: grid;
@@ -1074,7 +1196,8 @@ onBeforeUnmount(() => themeObserver?.disconnect())
   color-scheme: dark;
   background: var(--rs-bg);
 }
-.rsc-root.rsc-root--dark .rsc-cat-panel { background: rgba(30, 36, 48, 0.72); border-color: rgba(226, 232, 240, 0.12); }
+.rsc-root.rsc-root--dark .rsc-cat-panel { background: #1a2130; border-color: rgba(226, 232, 240, 0.12); }
+.rsc-root.rsc-root--dark .rsc-cat-body { background: rgba(15, 23, 42, 0.45); border-top-color: rgba(226, 232, 240, 0.10); }
 .rsc-root.rsc-root--dark .rsc-check-card { background: #1d2432; border-color: rgba(226, 232, 240, 0.12); color: #eef2f7; }
 .rsc-root.rsc-root--dark .rsc-check-card.is-checked { background: linear-gradient(135deg, color-mix(in srgb, var(--cat-color) 20%, #1d2432), #1d2432 76%); border-color: color-mix(in srgb, var(--cat-color) 62%, rgba(226, 232, 240, 0.2)); }
 .rsc-root.rsc-root--dark .rsc-check-circle { background: #242c3d; border-color: rgba(226, 232, 240, 0.24); }
