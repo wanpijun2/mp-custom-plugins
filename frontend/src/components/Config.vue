@@ -65,7 +65,7 @@
           <div v-if="isSourceListTab" class="rsc-head-tools">
             <div class="rsc-cat-pills">
               <button
-                class="rsc-cat-pill"
+                class="rsc-cat-pill rsc-cat-pill--all"
                 :class="{ 'is-active': activeCategory === 'all' }"
                 @click="activeCategory = 'all'"
               >
@@ -75,10 +75,12 @@
                 v-for="cat in currentSourceCategories"
                 :key="cat.key"
                 class="rsc-cat-pill"
-                :class="{ 'is-active': activeCategory === cat.key }"
+                :class="[`rsc-cat-pill--${cat.key}`, { 'is-active': activeCategory === cat.key }]"
                 @click="activeCategory = cat.key"
               >
-                {{ cat.label }}
+                <span class="rsc-cat-pill-dot"></span>
+                <span>{{ cat.label }}</span>
+                <em v-if="cat.selected > 0" class="rsc-cat-pill-num">{{ cat.selected }}</em>
               </button>
             </div>
             <span class="rsc-selected-pill">
@@ -222,29 +224,42 @@
             </div>
           </div>
 
-          <!-- Tab 2/3/4: TMDB / 豆瓣 / 混合 按媒体分类展示 -->
+          <!-- Tab 2/3/4: TMDB / 豆瓣 / 混合 按媒体分类展示（支持折叠） -->
           <div v-else-if="isSourceListTab" class="rsc-feed-groups" :class="`rsc-theme--${tab}`">
             <section
               v-for="cat in visibleCategoryGroups"
               :key="cat.key"
               class="rsc-cat-panel"
+              :class="[`rsc-cat--${cat.key}`, { 'is-collapsed': isCatCollapsed(cat.key) }]"
             >
-              <div class="rsc-cat-head">
+              <div class="rsc-cat-head" @click="toggleCatCollapse(cat.key)">
                 <div class="rsc-cat-title">
                   <span class="rsc-cat-bar"></span>
                   <strong>{{ cat.label }}</strong>
-                  <span class="rsc-cat-meta">{{ cat.selected }} / {{ cat.items.length }}</span>
+                  <span class="rsc-cat-meta" :class="{ 'has-selected': cat.selected > 0 }">
+                    {{ cat.selected }} / {{ cat.items.length }}
+                  </span>
                 </div>
-                <button
-                  v-if="cat.selected > 0"
-                  type="button"
-                  class="rsc-cat-clear"
-                  @click="clearCategory(cat.items)"
-                >
-                  清空本类
-                </button>
+                <div class="rsc-cat-ops">
+                  <button
+                    v-if="cat.selected > 0"
+                    type="button"
+                    class="rsc-cat-clear"
+                    @click.stop="clearCategory(cat.items)"
+                  >
+                    清空本类
+                  </button>
+                  <button
+                    type="button"
+                    class="rsc-cat-chevron"
+                    :class="{ 'is-collapsed': isCatCollapsed(cat.key) }"
+                    :aria-label="isCatCollapsed(cat.key) ? '展开分类' : '折叠分类'"
+                  >
+                    ⌄
+                  </button>
+                </div>
               </div>
-              <div class="rsc-check-grid">
+              <div v-show="!isCatCollapsed(cat.key)" class="rsc-check-grid">
                 <label
                   v-for="opt in cat.items"
                   :key="opt.value"
@@ -253,6 +268,7 @@
                 >
                   <input
                     type="checkbox"
+                    class="rsc-sr-checkbox"
                     :checked="isFeedSelected(opt)"
                     @change="toggleFeed(opt)"
                   />
@@ -260,6 +276,7 @@
                     <div class="rsc-check-name" :title="opt.title">{{ opt.title }}</div>
                     <div class="rsc-check-desc" :title="opt.desc">{{ opt.desc }}</div>
                   </div>
+                  <span class="rsc-check-circle" aria-hidden="true"></span>
                 </label>
               </div>
             </section>
@@ -293,26 +310,39 @@
                 <input v-model.trim="form.bgm_min_rating" type="text" placeholder="例如 7.0" />
               </div>
             </div>
-            <section class="rsc-cat-panel">
-              <div class="rsc-cat-head">
+            <section class="rsc-cat-panel rsc-cat--anime" :class="{ 'is-collapsed': isCatCollapsed('bgm_anime') }">
+              <div class="rsc-cat-head" @click="toggleCatCollapse('bgm_anime')">
                 <div class="rsc-cat-title">
                   <span class="rsc-cat-bar"></span>
                   <strong>动漫番剧</strong>
-                  <span class="rsc-cat-meta">{{ form.enabled_bgm_feeds.length }} / {{ presets.bangumi.length }}</span>
+                  <span class="rsc-cat-meta" :class="{ 'has-selected': form.enabled_bgm_feeds.length > 0 }">
+                    {{ form.enabled_bgm_feeds.length }} / {{ presets.bangumi.length }}
+                  </span>
+                </div>
+                <div class="rsc-cat-ops">
+                  <button
+                    type="button"
+                    class="rsc-cat-chevron"
+                    :class="{ 'is-collapsed': isCatCollapsed('bgm_anime') }"
+                    :aria-label="isCatCollapsed('bgm_anime') ? '展开分类' : '折叠分类'"
+                  >
+                    ⌄
+                  </button>
                 </div>
               </div>
-              <div class="rsc-check-grid">
+              <div v-show="!isCatCollapsed('bgm_anime')" class="rsc-check-grid">
                 <label
                   v-for="opt in presets.bangumi"
                   :key="opt.value"
                   class="rsc-check-card"
                   :class="{ 'is-checked': form.enabled_bgm_feeds.includes(opt.value) }"
                 >
-                  <input v-model="form.enabled_bgm_feeds" type="checkbox" :value="opt.value" />
+                  <input v-model="form.enabled_bgm_feeds" type="checkbox" class="rsc-sr-checkbox" :value="opt.value" />
                   <div class="rsc-check-body">
                     <div class="rsc-check-name" :title="opt.title">{{ opt.title }}</div>
                     <div class="rsc-check-desc" :title="opt.desc">{{ opt.desc }}</div>
                   </div>
+                  <span class="rsc-check-circle" aria-hidden="true"></span>
                 </label>
               </div>
             </section>
@@ -352,6 +382,20 @@ const emit = defineEmits(['save', 'close', 'switch'])
 
 const tab = ref('overview')
 const activeCategory = ref('all')
+const collapsedCats = reactive({})
+
+function catCollapseKey(catKey) {
+  return `${tab.value}:${catKey}`
+}
+
+function isCatCollapsed(catKey) {
+  return !!collapsedCats[catCollapseKey(catKey)]
+}
+
+function toggleCatCollapse(catKey) {
+  const k = catCollapseKey(catKey)
+  collapsedCats[k] = !collapsedCats[k]
+}
 
 const generalTabs = [
   { key: 'overview', icon: '▦', label: '运行总览', sub: '运行链路与统计概览', desc: '查看榜单刷新、识别、订阅和记录写入的运行状态' },
@@ -686,9 +730,21 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 .rsc-section-head p { margin: 3px 0 0; color: var(--rs-muted); font-size: 12px; }
 
 .rsc-head-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.rsc-cat-pills { display: flex; gap: 4px; background: var(--rs-soft); padding: 3px; border-radius: 999px; }
+.rsc-cat-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--rs-soft);
+  padding: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--rs-border);
+}
 .rsc-cat-pill {
-  border: 0;
+  --pill-color: var(--rs-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--rs-muted);
   font-size: 12px;
@@ -696,14 +752,36 @@ onBeforeUnmount(() => themeObserver?.disconnect())
   padding: 4px 11px;
   border-radius: 999px;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: all 0.16s ease;
 }
-.rsc-cat-pill:hover { color: var(--rs-fg); }
+.rsc-cat-pill--movie { --pill-color: #3b82f6; }
+.rsc-cat-pill--tv { --pill-color: #0d9488; }
+.rsc-cat-pill--anime { --pill-color: #8b5cf6; }
+.rsc-cat-pill--variety { --pill-color: #f59e0b; }
+.rsc-cat-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pill-color);
+  opacity: 0.78;
+}
+.rsc-cat-pill-num {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--pill-color) 16%, transparent);
+  color: var(--pill-color);
+}
+.rsc-cat-pill:hover { color: var(--rs-fg); background: color-mix(in srgb, var(--pill-color) 8%, transparent); }
 .rsc-cat-pill.is-active {
   background: var(--rs-bg);
-  color: var(--rs-fg);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
+  color: var(--pill-color);
+  border-color: color-mix(in srgb, var(--pill-color) 32%, transparent);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--pill-color) 14%, rgba(15, 23, 42, 0.08));
 }
+.rsc-cat-pill--all.is-active { color: var(--rs-fg); border-color: var(--rs-border); }
 .rsc-selected-pill {
   font-size: 12px;
   color: var(--rs-muted);
@@ -722,41 +800,75 @@ onBeforeUnmount(() => themeObserver?.disconnect())
   scrollbar-gutter: stable;
 }
 
-.rsc-feed-groups { display: flex; flex-direction: column; gap: 14px; }
+.rsc-feed-groups { display: flex; flex-direction: column; gap: 12px; }
 .rsc-cat-panel {
+  --cat-color: var(--accent);
   border: 1px solid var(--rs-border);
   border-radius: 14px;
   background: var(--rs-soft);
-  padding: 13px 14px 14px;
+  padding: 12px 14px 14px;
+  transition: padding 0.16s ease;
 }
+.rsc-cat-panel.is-collapsed { padding-bottom: 12px; }
+.rsc-cat--movie { --cat-color: #3b82f6; }
+.rsc-cat--tv { --cat-color: #0d9488; }
+.rsc-cat--anime { --cat-color: #8b5cf6; }
+.rsc-cat--variety { --cat-color: #f59e0b; }
+
 .rsc-cat-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 11px;
+  cursor: pointer;
+  user-select: none;
 }
+.rsc-cat-panel.is-collapsed .rsc-cat-head { margin-bottom: 0; }
 .rsc-cat-title { display: flex; align-items: center; gap: 8px; }
-.rsc-cat-bar { width: 3.5px; height: 15px; border-radius: 999px; background: var(--accent); }
+.rsc-cat-bar { width: 3.5px; height: 15px; border-radius: 999px; background: var(--cat-color); }
 .rsc-cat-title strong { font-size: 14px; font-weight: 700; color: var(--rs-fg); }
 .rsc-cat-meta {
   font-size: 11px;
   font-weight: 600;
   color: var(--rs-muted);
-  padding: 1px 7px;
+  padding: 1px 8px;
   border-radius: 999px;
   background: var(--rs-bg);
   border: 1px solid var(--rs-border);
 }
+.rsc-cat-meta.has-selected {
+  color: var(--cat-color);
+  border-color: color-mix(in srgb, var(--cat-color) 32%, transparent);
+  background: color-mix(in srgb, var(--cat-color) 9%, var(--rs-bg));
+}
+.rsc-cat-ops { display: flex; align-items: center; gap: 6px; }
 .rsc-cat-clear {
   border: 0;
   background: transparent;
   color: var(--rs-muted);
   font-size: 11px;
   cursor: pointer;
-  padding: 2px 6px;
+  padding: 2px 7px;
   border-radius: 6px;
 }
 .rsc-cat-clear:hover { color: #ef4444; background: rgba(239, 68, 68, 0.08); }
+.rsc-cat-chevron {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--rs-muted);
+  font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.18s ease, background 0.15s ease, color 0.15s ease;
+}
+.rsc-cat-head:hover .rsc-cat-chevron { background: var(--rs-bg); color: var(--rs-fg); }
+.rsc-cat-chevron.is-collapsed { transform: rotate(-90deg); }
 
 .rsc-check-grid {
   display: grid;
@@ -766,51 +878,76 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 }
 
 .rsc-check-card {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 56px;
+  min-height: 58px;
   box-sizing: border-box;
-  padding: 10px 12px;
-  border-radius: 11px;
+  padding: 11px 13px;
+  border-radius: 12px;
   border: 1px solid var(--rs-border);
   background: var(--rs-bg);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   cursor: pointer;
-  transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+  overflow: hidden;
+  transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+.rsc-check-card::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--cat-color);
+  opacity: 0;
+  transition: opacity 0.18s ease;
 }
 .rsc-check-card:hover {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--rs-border));
+  border-color: color-mix(in srgb, var(--cat-color) 42%, var(--rs-border));
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
   transform: translateY(-1px);
 }
 .rsc-check-card.is-checked {
-  border-color: color-mix(in srgb, var(--accent) 58%, var(--rs-border));
-  background: color-mix(in srgb, var(--accent) 7%, var(--rs-bg));
-  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--cat-color) 52%, var(--rs-border));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--cat-color) 9%, var(--rs-bg)), var(--rs-bg) 72%);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--cat-color) 14%, transparent);
 }
-.rsc-check-card input[type='checkbox'] {
-  appearance: none;
-  flex: 0 0 18px;
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  border: 1.8px solid #94a3b8;
-  border-radius: 5px;
+.rsc-check-card.is-checked::before { opacity: 1; }
+.rsc-sr-checkbox {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+.rsc-check-circle {
+  flex: 0 0 20px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1.6px solid color-mix(in srgb, var(--rs-fg) 22%, transparent);
   background: var(--rs-bg);
   position: relative;
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease;
+  transition: all 0.16s ease;
 }
-.rsc-check-card input[type='checkbox']:checked {
-  border-color: var(--accent);
-  background: var(--accent);
+.rsc-check-card:hover .rsc-check-circle {
+  border-color: color-mix(in srgb, var(--cat-color) 55%, transparent);
 }
-.rsc-check-card input[type='checkbox']:checked::after {
+.rsc-check-card.is-checked .rsc-check-circle {
+  border-color: var(--cat-color);
+  background: var(--cat-color);
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--cat-color) 38%, transparent);
+}
+.rsc-check-card.is-checked .rsc-check-circle::after {
   content: '';
   position: absolute;
   width: 5px;
   height: 9px;
-  left: 5px;
-  top: 1px;
+  left: 6.5px;
+  top: 3px;
   border: solid #fff;
   border-width: 0 2px 2px 0;
   transform: rotate(45deg);
@@ -819,15 +956,17 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 .rsc-check-name {
   font-size: 13px;
   font-weight: 650;
-  line-height: 1.3;
+  line-height: 1.32;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: color 0.15s ease;
 }
+.rsc-check-card.is-checked .rsc-check-name { color: color-mix(in srgb, var(--cat-color) 78%, var(--rs-fg)); }
 .rsc-check-desc {
   font-size: 11px;
   color: var(--rs-muted);
-  margin-top: 2px;
+  margin-top: 3px;
   line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
@@ -937,8 +1076,8 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 }
 .rsc-root.rsc-root--dark .rsc-cat-panel { background: rgba(30, 36, 48, 0.72); border-color: rgba(226, 232, 240, 0.12); }
 .rsc-root.rsc-root--dark .rsc-check-card { background: #1d2432; border-color: rgba(226, 232, 240, 0.12); color: #eef2f7; }
-.rsc-root.rsc-root--dark .rsc-check-card.is-checked { background: color-mix(in srgb, var(--accent) 18%, #1d2432); border-color: color-mix(in srgb, var(--accent) 62%, rgba(226, 232, 240, 0.2)); }
-.rsc-root.rsc-root--dark .rsc-check-card input[type='checkbox'] { background: #242c3d; border-color: #64748b; }
+.rsc-root.rsc-root--dark .rsc-check-card.is-checked { background: linear-gradient(135deg, color-mix(in srgb, var(--cat-color) 20%, #1d2432), #1d2432 76%); border-color: color-mix(in srgb, var(--cat-color) 62%, rgba(226, 232, 240, 0.2)); }
+.rsc-root.rsc-root--dark .rsc-check-circle { background: #242c3d; border-color: rgba(226, 232, 240, 0.24); }
 .rsc-root.rsc-root--dark .rsc-check-desc { color: #9aa5b5; }
 .rsc-root.rsc-root--dark .rsc-field input,
 .rsc-root.rsc-root--dark .rsc-field select,
