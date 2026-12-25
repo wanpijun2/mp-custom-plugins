@@ -59,23 +59,8 @@
       <main class="rsc-main">
         <div class="rsc-section-head">
           <div class="rsc-section-top">
-            <div>
-              <h4>{{ currentTabMeta.label }}</h4>
-              <p>{{ currentTabMeta.desc }}</p>
-            </div>
-            <div v-if="isSourceListTab" class="rsc-head-right">
-              <span class="rsc-selected-pill">
-                已选 <b>{{ sourceSelectedCount(tab) }}</b> / {{ sourceTotalCount(tab) }}
-              </span>
-              <button
-                v-if="activeCategory === 'all' && visibleCategoryGroups.length > 1"
-                type="button"
-                class="rsc-collapse-all-btn"
-                @click="toggleAllCategories"
-              >
-                {{ allVisibleCollapsed ? '全部展开' : '全部收起' }}
-              </button>
-            </div>
+            <h4>{{ currentTabMeta.label }}</h4>
+            <p>{{ currentTabMeta.desc }}</p>
           </div>
 
           <div v-if="isSourceListTab" class="rsc-cat-bar-row">
@@ -97,6 +82,19 @@
                 <span class="rsc-cat-pill-dot"></span>
                 <span>{{ cat.label }}</span>
                 <em v-if="cat.selected > 0" class="rsc-cat-pill-num">{{ cat.selected }}</em>
+              </button>
+            </div>
+            <div class="rsc-head-right">
+              <span class="rsc-selected-pill">
+                已选 <b>{{ sourceSelectedCount(tab) }}</b> / {{ sourceTotalCount(tab) }}
+              </span>
+              <button
+                v-if="activeCategory === 'all' && visibleCategoryGroups.length > 1"
+                type="button"
+                class="rsc-collapse-all-btn"
+                @click="toggleAllCategories"
+              >
+                {{ allVisibleCollapsed ? '全部展开' : '全部收起' }}
               </button>
             </div>
           </div>
@@ -786,38 +784,46 @@ onBeforeUnmount(() => themeObserver?.disconnect())
   flex-direction: column;
   gap: 10px;
   margin: 0 0 12px;
+  padding-right: 12px;
 }
 .rsc-section-top {
   display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.rsc-section-head h4 { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.25; }
+.rsc-section-head p { margin: 0; color: var(--rs-muted); font-size: 12px; }
+
+.rsc-cat-bar-row {
+  display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
+  flex-wrap: wrap;
 }
-.rsc-section-head h4 { margin: 0; font-size: 17px; font-weight: 700; }
-.rsc-section-head p { margin: 2px 0 0; color: var(--rs-muted); font-size: 12px; }
-
-.rsc-head-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.rsc-head-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; margin-left: auto; }
 .rsc-collapse-all-btn {
   border: 1px solid var(--rs-border);
   background: var(--rs-bg);
   color: var(--rs-muted);
   font-size: 12px;
   font-weight: 600;
-  padding: 4px 11px;
-  border-radius: 999px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 9px;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
   transition: all 0.15s ease;
 }
 .rsc-collapse-all-btn:hover { color: var(--rs-fg); border-color: color-mix(in srgb, var(--rs-fg) 24%, transparent); background: var(--rs-soft); }
-
-.rsc-cat-bar-row { display: flex; align-items: center; }
 .rsc-cat-pills {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   background: var(--rs-soft);
-  padding: 4px;
-  border-radius: 12px;
+  padding: 3px;
+  border-radius: 10px;
   border: 1px solid var(--rs-border);
 }
 .rsc-cat-pill {
@@ -830,8 +836,9 @@ onBeforeUnmount(() => themeObserver?.disconnect())
   color: var(--rs-muted);
   font-size: 12px;
   font-weight: 600;
-  padding: 5px 12px;
-  border-radius: 9px;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 7px;
   cursor: pointer;
   transition: all 0.16s ease;
 }
@@ -860,16 +867,20 @@ onBeforeUnmount(() => themeObserver?.disconnect())
   background: var(--rs-bg);
   color: var(--pill-color);
   border-color: color-mix(in srgb, var(--pill-color) 32%, transparent);
-  box-shadow: 0 1px 4px color-mix(in srgb, var(--pill-color) 14%, rgba(15, 23, 42, 0.08));
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--pill-color) 14%, rgba(15, 23, 42, 0.08));
 }
 .rsc-cat-pill--all.is-active { color: var(--rs-fg); border-color: var(--rs-border); }
 .rsc-selected-pill {
   font-size: 12px;
   color: var(--rs-muted);
-  padding: 4px 11px;
-  border-radius: 999px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 9px;
   background: var(--rs-soft);
   border: 1px solid var(--rs-border);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
 }
 .rsc-selected-pill b { color: var(--rs-fg); }
 
@@ -878,7 +889,7 @@ onBeforeUnmount(() => themeObserver?.disconnect())
   max-height: calc(100vh - 280px);
   box-sizing: border-box;
   overflow-y: auto;
-  padding: 2px 4px 4px 0;
+  padding: 2px 12px 4px 0;
   scrollbar-gutter: stable;
 }
 
