@@ -31,6 +31,14 @@
 
       <div class="rs-header-actions">
         <button
+          v-if="activeTab === 'overview'"
+          class="rs-btn rs-btn--ghost rs-btn--compact"
+          :title="overviewCollapsed ? '展开顶部焦点与日历' : '收起顶部概览，专注海报墙'"
+          @click="toggleOverviewCollapsed"
+        >
+          {{ overviewCollapsed ? '展开概览' : '收起概览' }}
+        </button>
+        <button
           class="rs-btn rs-btn--primary"
           :disabled="busy || state.refreshing"
           @click="triggerRefresh('refresh_all')"
@@ -88,10 +96,11 @@
             v-for="src in sourceFilters"
             :key="src.key"
             class="rs-pill"
-            :class="{ 'is-active': activeSource === src.key }"
+            :class="[`rs-pill--${src.key}`, { 'is-active': activeSource === src.key }]"
             @click="activeSource = src.key"
           >
-            {{ src.label }}
+            <span v-if="src.key !== 'all'" class="rs-pill-dot"></span>
+            <span>{{ src.label }}</span>
           </button>
         </div>
         <div class="rs-search-wrap">
@@ -125,59 +134,111 @@
         </button>
       </div>
 
-      <!-- 首页仪表盘：刷新日历 + 订阅动态 -->
-      <div v-if="activeTab === 'overview'" class="rs-dashboard">
-        <section class="rs-dashboard-card rs-calendar-card">
-          <div class="rs-dashboard-head">
-            <div>
-              <div class="rs-dashboard-title">刷新日历</div>
-              <div class="rs-dashboard-sub">最近 7 天刷新记录 · 点击日期切换</div>
-            </div>
-            <span class="rs-dashboard-total">{{ state.history.length }} 次记录</span>
-          </div>
-          <div class="rs-calendar-grid">
-            <button
-              v-for="day in calendarDays"
-              :key="day.key"
-              class="rs-calendar-day"
-              :class="{ 'is-active': selectedCalendarDay === day.key || (!selectedCalendarDay && day.key === calendarDays[calendarDays.length - 1]?.key) }"
-              @click="selectCalendarDay(day.key)"
-            >
-              <span class="rs-calendar-week">{{ day.week }}</span>
-              <strong>{{ day.label }}</strong>
-              <span class="rs-calendar-count">{{ day.newCount ? `+${day.newCount} 部` : '无新增' }}</span>
-              <span v-if="day.existsCount" class="rs-calendar-new">已存在 {{ day.existsCount }}</span>
-            </button>
-          </div>
-          <div class="rs-calendar-summary">
-            <span>{{ selectedCalendarLabel }}</span>
-            <span class="rs-text-ok">新增 {{ selectedCalendarNewCount }} 部</span>
-            <span>已存在 {{ selectedCalendarExistsCount }} 部</span>
-            <span v-if="selectedCalendarFailedCount" class="rs-text-err" title="未能匹配到 MoviePilot 媒体">识别失败 {{ selectedCalendarFailedCount }} 部</span>
-            <span v-if="selectedCalendarFailedCount" class="rs-calendar-help">未匹配到媒体，可点右侧重试</span>
-            <div class="rs-calendar-ops">
+      <!-- 首页顶部：电影氛围焦点卡 + 极简 7 天点阵日历 + 最近订阅（支持一键收起） -->
+      <div v-if="activeTab === 'overview' && !overviewCollapsed" class="rs-dashboard">
+        <section class="rs-dashboard-card rs-hero-card">
+          <div
+            v-if="featuredItem?.poster_url"
+            class="rs-hero-backdrop"
+            :style="{ backgroundImage: `url(${featuredItem.poster_url})` }"
+          ></div>
+          <div class="rs-hero-scrim"></div>
+
+          <div class="rs-hero-body">
+            <!-- 焦点作品展示 -->
+            <div v-if="featuredItem" class="rs-hero-spotlight" @click="openDetail(featuredItem)">
+              <img
+                v-if="featuredItem.poster_url"
+                :src="featuredItem.poster_url"
+                :alt="featuredItem.title"
+                class="rs-hero-poster"
+                loading="lazy"
+                referrerpolicy="no-referrer"
+              />
+              <div class="rs-hero-info">
+                <div class="rs-hero-eyebrow">
+                  <span class="rs-hero-tag">{{ featuredItem._isRecentSub ? '最新订阅' : '榜单焦点' }}</span>
+                  <span v-if="featuredItem.source" class="rs-src-tag" :class="`rs-src--${featuredItem.source}`">
+                    {{ sourceLabel(featuredItem.source) }}
+                  </span>
+                  <span v-if="itemScore(featuredItem)" class="rs-hero-rating">★ {{ itemScore(featuredItem) }}</span>
+                  <span v-if="featuredItem.year" class="rs-hero-year">{{ featuredItem.year }}</span>
+                </div>
+                <div class="rs-hero-title" :title="featuredItem.title">{{ featuredItem.title }}</div>
+                <div class="rs-hero-meta">
+                  {{ featuredItem.feed_name ? `来自「${featuredItem.feed_name}」` : '点击进入 MoviePilot 媒体详情' }}
+                  <template v-if="featuredItem.subscribed_at"> · {{ compactDate(featuredItem.subscribed_at) }}</template>
+                </div>
+              </div>
               <button
-                v-if="selectedCalendarFailedCount"
-                class="rs-btn rs-btn--sm rs-btn--warn"
-                :disabled="busy || state.refreshing"
-                @click="triggerRefresh('retry_failed')"
+                v-if="featuredItem.mp_href"
+                type="button"
+                class="rs-hero-cta"
+                @click.stop="openDetail(featuredItem)"
               >
-                重试失败榜单
-              </button>
-              <button
-                class="rs-link-btn rs-calendar-runs-toggle"
-                @click="showCalendarRuns = !showCalendarRuns"
-              >
-                {{ showCalendarRuns ? '收起明细' : `运行明细 (${selectedCalendarEntries.length})` }}
+                详情 →
               </button>
             </div>
-          </div>
-          <div v-if="showCalendarRuns" class="rs-calendar-runs">
-            <div v-if="!selectedCalendarEntries.length" class="rs-calendar-runs-empty">当天暂无刷新记录</div>
-            <div v-for="(run, index) in selectedCalendarEntries.slice(0, 4)" :key="`${run.finished_at || run.started_at || index}-${index}`" class="rs-calendar-run">
-              <span class="rs-calendar-run-time">{{ compactDate(run.finished_at || run.started_at) }}</span>
-              <span class="rs-calendar-run-source">{{ run.feed_name || run.source_name || '榜单刷新' }}</span>
-              <span class="rs-calendar-run-counts"><b>+{{ Number(run.subscribed_count || 0) }}</b> · 已存在 {{ Number(run.exists_count || 0) }}<em v-if="Number(run.failed_count || 0)"> · 失败 {{ Number(run.failed_count || 0) }}</em></span>
+            <div v-else class="rs-hero-empty">
+              <strong>多源影视榜单订阅</strong>
+              <span>点击右上角「全部刷新」拉取 TMDB、豆瓣与 BangumiTV 最新海报</span>
+            </div>
+
+            <!-- 底部极简 7 天热力点阵日历 -->
+            <div class="rs-mini-cal">
+              <div class="rs-mini-days">
+                <button
+                  v-for="day in calendarDays"
+                  :key="day.key"
+                  type="button"
+                  class="rs-mini-day"
+                  :class="{
+                    'is-active': selectedCalendarDay === day.key || (!selectedCalendarDay && day.key === calendarDays[calendarDays.length - 1]?.key),
+                    'has-new': day.newCount > 0,
+                    'has-exists': day.newCount === 0 && day.existsCount > 0,
+                  }"
+                  :title="`${day.week} ${day.label}：新增 ${day.newCount} 部 · 已存在 ${day.existsCount} 部`"
+                  @click="selectCalendarDay(day.key)"
+                >
+                  <span class="rs-mini-date">{{ day.label }}</span>
+                  <span class="rs-mini-dot"></span>
+                </button>
+              </div>
+              <div class="rs-mini-summary">
+                <span class="rs-mini-stat">
+                  {{ selectedCalendarLabel }} · <b class="rs-text-ok">+{{ selectedCalendarNewCount }}</b> / 已存在 {{ selectedCalendarExistsCount }}
+                </span>
+                <button
+                  v-if="selectedCalendarFailedCount"
+                  type="button"
+                  class="rs-btn rs-btn--sm rs-btn--warn"
+                  :disabled="busy || state.refreshing"
+                  @click="triggerRefresh('retry_failed')"
+                >
+                  重试失败 ({{ selectedCalendarFailedCount }})
+                </button>
+                <button
+                  type="button"
+                  class="rs-link-btn rs-calendar-runs-toggle"
+                  @click="showCalendarRuns = !showCalendarRuns"
+                >
+                  {{ showCalendarRuns ? '收起明细' : `明细 (${selectedCalendarEntries.length})` }}
+                </button>
+              </div>
+            </div>
+
+            <!-- 展开后的当天运行明细 -->
+            <div v-if="showCalendarRuns" class="rs-calendar-runs">
+              <div v-if="!selectedCalendarEntries.length" class="rs-calendar-runs-empty">当天暂无刷新记录</div>
+              <div
+                v-for="(run, index) in selectedCalendarEntries.slice(0, 4)"
+                :key="`${run.finished_at || run.started_at || index}-${index}`"
+                class="rs-calendar-run"
+              >
+                <span class="rs-calendar-run-time">{{ compactDate(run.finished_at || run.started_at) }}</span>
+                <span class="rs-calendar-run-source">{{ run.feed_name || run.source_name || '榜单刷新' }}</span>
+                <span class="rs-calendar-run-counts"><b>+{{ Number(run.subscribed_count || 0) }}</b> · 已存在 {{ Number(run.exists_count || 0) }}<em v-if="Number(run.failed_count || 0)"> · 失败 {{ Number(run.failed_count || 0) }}</em></span>
+              </div>
             </div>
           </div>
         </section>
@@ -186,7 +247,7 @@
           <div class="rs-dashboard-head">
             <div>
               <div class="rs-dashboard-title">最近订阅</div>
-              <div class="rs-dashboard-sub">新增订阅条目</div>
+              <div class="rs-dashboard-sub">点击条目直达媒体详情</div>
             </div>
             <button class="rs-link-btn" @click="activeTab = 'history'">查看全部</button>
           </div>
@@ -467,6 +528,18 @@ const subscribingKey = ref('')
 const expandedFeeds = reactive({})
 const collapsedSections = reactive({})
 const showCalendarRuns = ref(false)
+const overviewCollapsed = ref(false)
+try {
+  overviewCollapsed.value = window.localStorage?.getItem('rs_overview_collapsed') === '1'
+} catch (e) {}
+
+function toggleOverviewCollapsed() {
+  overviewCollapsed.value = !overviewCollapsed.value
+  try {
+    window.localStorage?.setItem('rs_overview_collapsed', overviewCollapsed.value ? '1' : '0')
+  } catch (e) {}
+}
+
 const toast = reactive({ text: '', type: 'info' })
 let toastTimer = null
 let pollTimer = null
@@ -558,6 +631,18 @@ const selectedCalendarLabel = computed(() => {
 const selectedCalendarNewCount = computed(() => selectedCalendarEntries.value.reduce((sum, run) => sum + Number(run.subscribed_count || 0), 0))
 const selectedCalendarExistsCount = computed(() => selectedCalendarEntries.value.reduce((sum, run) => sum + Number(run.exists_count || 0), 0))
 const selectedCalendarFailedCount = computed(() => selectedCalendarEntries.value.reduce((sum, run) => sum + Number(run.failed_count || 0), 0))
+
+const featuredItem = computed(() => {
+  const recent = (state.subscription_history || []).find(it => it && it.poster_url)
+  if (recent) return { ...recent, _isRecentSub: true }
+  for (const key of ['movie', 'tv', 'bangumi']) {
+    for (const feed of state.sections[key] || []) {
+      const first = (feed.items || []).find(it => it && it.poster_url)
+      if (first) return { ...first, feed_name: feed.name, _isRecentSub: false }
+    }
+  }
+  return null
+})
 
 function selectCalendarDay(key) {
   const current = selectedCalendarDay.value || calendarDays.value[calendarDays.value.length - 1]?.key || ''
@@ -1009,21 +1094,39 @@ onBeforeUnmount(() => {
 }
 
 .rs-pill {
+  --pill-c: var(--rs-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border: 1px solid var(--rs-border);
   background: transparent;
   color: var(--rs-muted);
   font-size: 12px;
+  font-weight: 600;
   padding: 4px 10px;
   border-radius: 999px;
   cursor: pointer;
   transition: all 0.16s ease;
 }
-
+.rs-pill--tmdb { --pill-c: #2563eb; }
+.rs-pill--douban { --pill-c: #059669; }
+.rs-pill--mix { --pill-c: #7c3aed; }
+.rs-pill--bangumi { --pill-c: #7e57c2; }
+.rs-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pill-c);
+  opacity: 0.85;
+}
+.rs-pill:hover { color: var(--rs-fg); border-color: color-mix(in srgb, var(--pill-c) 38%, var(--rs-border)); }
 .rs-pill.is-active {
-  background: var(--rs-primary);
-  border-color: var(--rs-primary);
+  background: var(--pill-c);
+  border-color: var(--pill-c);
   color: #fff;
 }
+.rs-pill.is-active .rs-pill-dot { background: #fff; opacity: 1; }
+.rs-btn--compact { padding: 6px 11px; font-size: 12px; }
 
 .rs-search {
   border: 1px solid var(--rs-border);
@@ -1088,47 +1191,173 @@ onBeforeUnmount(() => {
   to { transform: rotate(360deg); }
 }
 
-/* 首页仪表盘 */
+/* 首页仪表盘：电影氛围焦点卡 + 极简 7 天点阵日历 + 最近订阅 */
 .rs-dashboard {
   display: grid;
-  grid-template-columns: minmax(0, 1.42fr) minmax(270px, 0.58fr);
+  grid-template-columns: minmax(0, 1.5fr) minmax(270px, 0.72fr);
   gap: 12px;
   margin-bottom: 14px;
 }
 .rs-dashboard-card {
   min-width: 0;
   border: 1px solid var(--rs-border);
-  border-radius: 14px;
-  background: var(--rs-panel, rgba(255, 255, 255, 0.72));
-  padding: 12px 14px;
+  border-radius: 15px;
+  background: var(--rs-panel, rgba(255, 255, 255, 0.82));
+  padding: 13px 15px;
 }
-.rs-dashboard-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-.rs-dashboard-title { font-size: 14px; font-weight: 800; }
-.rs-dashboard-sub, .rs-dashboard-total { color: var(--rs-muted); font-size: 11px; }
-.rs-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-top: 10px; }
-.rs-calendar-day { min-width: 0; padding: 6px 4px; border: 1px solid var(--rs-border); border-radius: 9px; background: transparent; color: inherit; cursor: pointer; text-align: center; }
-.rs-calendar-day:hover, .rs-calendar-day.is-active { border-color: var(--rs-primary); background: rgba(124, 104, 238, 0.1); }
-.rs-calendar-week, .rs-calendar-count, .rs-calendar-new { display: block; font-size: 10px; color: var(--rs-muted); }
-.rs-calendar-day strong { display: block; margin: 2px 0; font-size: 12px; }
-.rs-calendar-new { color: #059669; font-weight: 700; }
-.rs-calendar-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--rs-border); font-size: 11px; color: var(--rs-muted); }
-.rs-calendar-ops { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.rs-hero-card {
+  position: relative;
+  overflow: hidden;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.rs-hero-backdrop {
+  position: absolute;
+  inset: -24px;
+  background-size: cover;
+  background-position: center 22%;
+  filter: blur(26px) saturate(1.25);
+  opacity: 0.22;
+  transform: scale(1.06);
+  pointer-events: none;
+}
+.rs-hero-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.72) 55%, rgba(255, 255, 255, 0.86) 100%);
+  pointer-events: none;
+}
+.rs-hero-body {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 12px;
+  height: 100%;
+  box-sizing: border-box;
+}
+.rs-hero-spotlight {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  cursor: pointer;
+}
+.rs-hero-poster {
+  width: 56px;
+  height: 82px;
+  flex: 0 0 56px;
+  border-radius: 9px;
+  object-fit: cover;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.20);
+  transition: transform 0.2s ease;
+}
+.rs-hero-spotlight:hover .rs-hero-poster { transform: scale(1.04); }
+.rs-hero-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 5px; }
+.rs-hero-eyebrow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rs-hero-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--rs-primary) 14%, var(--rs-bg));
+  color: var(--rs-primary);
+}
+.rs-hero-rating { font-size: 11px; font-weight: 700; color: #d97706; }
+.rs-hero-year { font-size: 11px; color: var(--rs-muted); }
+.rs-hero-title {
+  font-size: 16px;
+  font-weight: 750;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rs-hero-meta {
+  font-size: 12px;
+  color: var(--rs-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rs-hero-cta {
+  flex: 0 0 auto;
+  border: 1px solid var(--rs-border);
+  background: rgba(255, 255, 255, 0.82);
+  color: var(--rs-fg);
+  font-size: 12px;
+  font-weight: 650;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  transition: all 0.16s ease;
+}
+.rs-hero-cta:hover {
+  border-color: var(--rs-primary);
+  color: var(--rs-primary);
+  background: #fff;
+}
+.rs-hero-empty { display: flex; flex-direction: column; gap: 4px; padding: 14px 0; }
+.rs-hero-empty strong { font-size: 15px; }
+.rs-hero-empty span { font-size: 12px; color: var(--rs-muted); }
+
+/* 底部极简 7 天点阵日历 */
+.rs-mini-cal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid var(--rs-border);
+}
+.rs-mini-days { display: flex; align-items: center; gap: 4px; }
+.rs-mini-day {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 44px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--rs-muted);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.rs-mini-day:hover { background: var(--rs-soft); color: var(--rs-fg); }
+.rs-mini-day.is-active {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: color-mix(in srgb, var(--rs-primary) 42%, var(--rs-border));
+  color: var(--rs-fg);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
+}
+.rs-mini-date { font-size: 11px; font-weight: 600; line-height: 1; }
+.rs-mini-dot { width: 6px; height: 6px; border-radius: 50%; background: rgba(148, 163, 184, 0.35); }
+.rs-mini-day.has-new .rs-mini-dot { background: #10b981; box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22); }
+.rs-mini-day.has-exists .rs-mini-dot { background: #3b82f6; box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.18); }
+
+.rs-mini-summary { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.rs-mini-stat { font-size: 11px; color: var(--rs-muted); white-space: nowrap; }
 .rs-calendar-runs-toggle { font-size: 11px; }
-.rs-calendar-runs { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rs-border); }
-.rs-calendar-run { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--rs-border); font-size: 10px; }
+.rs-calendar-runs { margin-top: 2px; padding-top: 8px; border-top: 1px solid var(--rs-border); }
+.rs-calendar-run { display: grid; grid-template-columns: 62px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--rs-border); font-size: 11px; }
 .rs-calendar-run:last-child { border-bottom: 0; }
 .rs-calendar-run-time, .rs-calendar-run-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--rs-muted); }
-.rs-calendar-run-source { color: inherit; font-weight: 700; }
+.rs-calendar-run-source { color: inherit; font-weight: 650; }
 .rs-calendar-run-counts { white-space: nowrap; color: var(--rs-muted); }
 .rs-calendar-run-counts b { color: #059669; }
 .rs-calendar-run-counts em { color: #dc2626; font-style: normal; }
-.rs-calendar-runs-empty { padding: 8px 0 2px; color: var(--rs-muted); font-size: 11px; }
+.rs-calendar-runs-empty { padding: 6px 0 2px; color: var(--rs-muted); font-size: 11px; }
+
+.rs-dashboard-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.rs-dashboard-title { font-size: 14px; font-weight: 800; }
+.rs-dashboard-sub { color: var(--rs-muted); font-size: 11px; }
 .rs-subscribe-card { display: flex; flex-direction: column; }
-.rs-run-list { margin-top: 9px; }
-.rs-run-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--rs-border); }
-.rs-run-row:last-child { border-bottom: 0; }
-.rs-run-time { width: 72px; flex-shrink: 0; font-size: 11px; color: var(--rs-muted); }
-.rs-run-main { display: flex; flex-wrap: wrap; gap: 4px 9px; font-size: 11px; }
 .rs-subscription-list { margin-top: 6px; }
 .rs-subscription-row { display: flex; align-items: center; gap: 8px; padding: 4px 4px; border-bottom: 1px solid var(--rs-border); border-radius: 6px; transition: background 0.15s ease; }
 .rs-subscription-row.is-clickable { cursor: pointer; }
@@ -1612,6 +1841,9 @@ body.dark .rs-tab.is-active { background: #252d3d; }
 .rs-subscription-row { min-height: 40px; }
 .rs-root.rs-root--dark .rs-dashboard-card,
 .rs-root.rs-root--dark .rs-subscribe-card { background: #1b2230 !important; border-color: rgba(226, 232, 240, .14) !important; color: #eef2f7; }
+.rs-root.rs-root--dark .rs-hero-scrim { background: linear-gradient(105deg, rgba(21, 27, 39, 0.90) 0%, rgba(21, 27, 39, 0.72) 55%, rgba(21, 27, 39, 0.88) 100%); }
+.rs-root.rs-root--dark .rs-hero-cta { background: rgba(30, 38, 54, 0.85); color: #eef2f7; border-color: rgba(226, 232, 240, 0.18); }
+.rs-root.rs-root--dark .rs-mini-day.is-active { background: rgba(37, 46, 66, 0.92); color: #eef2f7; }
 .rs-root.rs-root--dark .rs-subscription-row { border-color: rgba(226, 232, 240, .12); }
 .rs-root.rs-root--dark .rs-subscription-main span { color: #aeb8c8; }
 </style>
