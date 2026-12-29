@@ -674,9 +674,9 @@ class TestRankingSubscribe(unittest.TestCase):
         self.assertIn("tmdb:900101", douban_item["mp_detail_path"])
         self.assertGreaterEqual(len(douban_item["source_feeds"]), 2)
 
-        # 2. 富通知载荷：只把真正本次新增的《新上映大片》列入新增清单，并带上其海报与结构化块
+        # 2. 富通知载荷：只把真正本次新增的《新上映大片》列入新增清单，且不附带图片防止渠道降级吐链接
         payload = build_notification_payload(summary)
-        self.assertEqual(payload["image"], "https://image.tmdb.org/t/p/w500/new_movie.jpg")
+        self.assertIsNone(payload["image"])
         self.assertEqual(payload["template_vars"]["subscribed_count"], 1)
         self.assertEqual(payload["template_vars"]["subscribed_titles"], ["新上映大片"])
         self.assertIn("《新上映大片》", payload["text"])

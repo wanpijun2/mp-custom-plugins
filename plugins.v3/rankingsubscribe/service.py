@@ -1064,11 +1064,7 @@ def _format_subscribed_item_line(index: int, item: Dict[str, Any]) -> str:
 
 
 def _pick_notification_poster(newly_items: List[Dict[str, Any]]) -> Optional[str]:
-    """优先挑选首部新增作品的可公网访问 HTTPS 海报，供通知卡片展示。"""
-    for item in newly_items:
-        raw = str(item.get("poster") or "").strip()
-        if raw.startswith(("http://", "https://")):
-            return raw
+    """汇总通知固定不附带海报图片，避免豆瓣等防盗链或 .webp 地址在 Telegram 等渠道降级为裸链接。"""
     return None
 
 
