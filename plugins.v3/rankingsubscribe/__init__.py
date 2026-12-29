@@ -305,7 +305,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe_icon.png"
-    plugin_version = "3.5.8"
+    plugin_version = "3.5.9"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -626,7 +626,7 @@ class RankingSubscribe(_PluginBase):
             except Exception:
                 return None
 
-        bridge = _MoviePilotV3Bridge(username=getattr(settings, "SUPERUSER", "admin") or "admin")
+        bridge = _MoviePilotV3Bridge(username=self.plugin_name)
         return RankingSyncService(
             config=self._config,
             bridge=bridge,
@@ -1083,7 +1083,7 @@ class RankingSubscribe(_PluginBase):
             season=int(body["season"]) if body.get("season") else None,
             poster=str(body.get("poster_url") or body.get("poster") or ""),
         )
-        bridge = _MoviePilotV3Bridge(username=getattr(settings, "SUPERUSER", "admin") or "admin")
+        bridge = _MoviePilotV3Bridge(username=self.plugin_name)
         recognized = bridge.recognize(item)
         if not recognized:
             return self._resp(False, f"未能识别《{title}》，请点击详情在 MoviePilot 中手动订阅")
@@ -1189,7 +1189,7 @@ class RankingSubscribe(_PluginBase):
 
         it_data = target.get("item") or {}
         item = RankingItem(**{k: v for k, v in it_data.items() if k in RankingItem.__dataclass_fields__})
-        bridge = _MoviePilotV3Bridge(username=getattr(settings, "SUPERUSER", "admin") or "admin")
+        bridge = _MoviePilotV3Bridge(username=self.plugin_name)
         recognized = target.get("candidate") or bridge.recognize(item)
         if not recognized:
             return self._resp(False, "MoviePilot 仍无法识别该条目，请在搜索页手动订阅")

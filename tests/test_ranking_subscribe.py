@@ -49,7 +49,11 @@ if "app" not in sys.modules:
     sys.modules["app.sdk.config"].settings = types.SimpleNamespace(PROXY=None, SUPERUSER="admin")
     sys.modules["app.sdk.logging"].logger = types.SimpleNamespace(info=lambda *a: None, warning=lambda *a: None, error=lambda *a: None)
     sys.modules["app.sdk.media"].MetaInfo = lambda title="": types.SimpleNamespace(title=title)
-    sys.modules["app.sdk.network"].RequestUtils = object
+    class _DummyRequestUtils:
+        def __init__(self, *args, **kwargs):
+            pass
+
+    sys.modules["app.sdk.network"].RequestUtils = _DummyRequestUtils
 
     class _DummyPluginBase:
         def __init__(self):
@@ -689,6 +693,8 @@ class TestRankingSubscribe(unittest.TestCase):
         # 1. /permissions 路由注册与返回值校验（修复发现页 404 Not Found 弹窗）
         plugin = RankingSubscribe()
         plugin.init_plugin({"enabled": True})
+        built_svc = plugin._build_service()
+        self.assertEqual(built_svc.bridge._username, plugin.plugin_name)
         api_paths = {entry["path"]: entry for entry in plugin.get_api()}
         self.assertIn("/permissions", api_paths)
         self.assertEqual(api_paths["/permissions"]["methods"], ["GET"])
@@ -1050,6 +1056,17 @@ class TestRankingSubscribe(unittest.TestCase):
 
     def test_14_latest_summary_prunes_disabled_feeds(self):
         plugin = RankingSubscribe()
+        # 模拟历史上曾启用、现已停用的旧榜残留在 latest_summary（先预置避免 init_plugin 触发后台线程抢锁）
+        plugin.save_data(
+            plugin._DATA_KEY_LATEST,
+            {
+                "finished_at": "2026-12-28 08:00:00",
+                "feeds": [
+                    {"feed_id": "tmdb_movie_global", "feed_name": "已停用的旧榜", "items": []},
+                    {"feed_id": "tmdb_movie_chinese", "feed_name": "华语热门电影", "items": []},
+                ],
+            },
+        )
         plugin.init_plugin(
             {
                 "enabled": True,
@@ -1060,17 +1077,6 @@ class TestRankingSubscribe(unittest.TestCase):
                 "bgm_enabled": False,
                 "notify": False,
             }
-        )
-        # 模拟历史上曾启用、现已停用的旧榜残留在 latest_summary
-        plugin.save_data(
-            plugin._DATA_KEY_LATEST,
-            {
-                "finished_at": "2026-12-28 08:00:00",
-                "feeds": [
-                    {"feed_id": "tmdb_movie_global", "feed_name": "已停用的旧榜", "items": []},
-                    {"feed_id": "tmdb_movie_chinese", "feed_name": "华语热门电影", "items": []},
-                ],
-            },
         )
 
         class _FakeSvc:
