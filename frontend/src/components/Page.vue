@@ -366,7 +366,8 @@
                       <span
                         v-if="statusBadge(item)"
                         class="rs-status-chip"
-                        :class="`rs-status--${item.status}`"
+                        :class="statusBadgeClass(item)"
+                        :title="itemSubTooltip(item)"
                       >
                         {{ statusBadge(item) }}
                       </span>
@@ -396,7 +397,7 @@
 
                   <div class="rs-card-info" @click="openDetail(item)">
                     <div class="rs-card-title" :title="item.title">{{ item.title }}</div>
-                    <div class="rs-card-sub">{{ itemMeta(item) }}</div>
+                    <div class="rs-card-sub" :title="itemSubTooltip(item)">{{ itemMeta(item) }}</div>
                   </div>
                 </div>
               </div>
@@ -765,6 +766,9 @@ async function subscribeCard(item) {
     })
     const status = res?.status || res?.data?.status || 'subscribed'
     item.status = status
+    if (status === 'subscribed' || status === 'exists') {
+      item.release_gate = ''
+    }
     showToast(`已订阅《${item.title}》`, 'success')
   } catch (e) {
     showToast(`订阅《${item.title}》失败，可点「详情」手动订阅`, 'error')
@@ -869,6 +873,9 @@ function itemScore(it) {
 }
 
 function statusBadge(it) {
+  if (it.status === 'skipped' && it.release_gate === 'waiting') {
+    return '待出源'
+  }
   return {
     subscribed: '已订阅',
     exists: '已入库',
@@ -877,13 +884,69 @@ function statusBadge(it) {
   }[it.status] || ''
 }
 
+function statusBadgeClass(it) {
+  if (it.status === 'skipped' && it.release_gate === 'waiting') {
+    return 'rs-status--waiting'
+  }
+  return `rs-status--${it.status}`
+}
+
+function formatShortReleaseDate(isoStr) {
+  const m = String(isoStr || '').match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (!m) return ''
+  const curYear = String(new Date().getFullYear())
+  return m[1] === curYear ? `${m[2]}-${m[3]}` : `${m[1].slice(2)}-${m[2]}-${m[3]}`
+}
+
+function isoDateOffset(days) {
+  const d = new Date()
+  d.setHours(0, 0, 0, 0)
+  d.setDate(d.getDate() + days)
+  return formatDay(d)
+}
+
+function movieReleaseHint(it) {
+  if (it.media_type !== 'movie') return ''
+  const todayIso = isoDateOffset(0)
+  const cutoffRecent = isoDateOffset(-180)
+  const cutoffTheater = isoDateOffset(-60)
+
+  if (it.home_release_date && it.home_release_date >= cutoffRecent) {
+    const label = it.home_release_type === 'physical' ? '蓝光' : '数字'
+    const shortDt = formatShortReleaseDate(it.home_release_date)
+    if (shortDt) return `${label} ${shortDt}`
+  }
+  if (it.release_gate === 'waiting') {
+    return it.theatrical_release_date ? '院线中' : '待出源'
+  }
+  if (it.theatrical_release_date) {
+    if (it.theatrical_release_date > todayIso) {
+      const shortDt = formatShortReleaseDate(it.theatrical_release_date)
+      if (shortDt) return `院线 ${shortDt}`
+    } else if (it.theatrical_release_date >= cutoffTheater && !it.home_release_date) {
+      return '院线中'
+    }
+  }
+  return ''
+}
+
+function itemSubTooltip(it) {
+  const lines = []
+  if (it.digital_release_date) lines.push(`数字发行：${it.digital_release_date}`)
+  if (it.physical_release_date) lines.push(`实体蓝光：${it.physical_release_date}`)
+  if (it.theatrical_release_date) lines.push(`院线上映：${it.theatrical_release_date}`)
+  if (it.release_gate === 'waiting' && it.reason) lines.push(it.reason)
+  return lines.join(' · ') || itemMeta(it)
+}
+
 function itemMeta(it) {
   const parts = []
   if (it.year) parts.push(it.year)
   if (it.media_type === 'tv' && it.season) {
     parts.push(`S${String(it.season).padStart(2, '0')}`)
   } else {
-    parts.push(sourceLabel(it.source))
+    const relHint = movieReleaseHint(it)
+    parts.push(relHint || sourceLabel(it.source))
   }
   return parts.join(' · ')
 }
@@ -1626,6 +1689,7 @@ onBeforeUnmount(() => {
 }
 .rs-status--subscribed { background: #10b981; }
 .rs-status--exists { background: #3b82f6; }
+.rs-status--waiting { background: #d97706; }
 .rs-status--pending_confirm { background: #7e57c2; }
 .rs-status--failed { background: #ef4444; }
 .rs-status--multi { background: #0d9488; }

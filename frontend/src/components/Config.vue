@@ -213,6 +213,16 @@
                     <span class="rsc-guard-ico">✓</span>
                     <div><strong>媒体库实时校准</strong><small>打开海报页即刻核对媒体库与订阅表，精准区分状态</small></div>
                   </li>
+                  <li>
+                    <span class="rsc-guard-ico" :class="{ 'is-off': !form.movie_wait_home_release }">{{ form.movie_wait_home_release ? '✓' : '○' }}</span>
+                    <div>
+                      <strong>电影发行日防空挂</strong>
+                      <small v-if="form.movie_wait_home_release">
+                        已开启 · 数字/蓝光前 {{ Number(form.movie_release_lead_days ?? 3) }} 天自动订阅（无日期兜底 {{ Number(form.movie_release_fallback_days ?? 45) }} 天）
+                      </small>
+                      <small v-else>未开启 · 可在「基础与 Worker」按需开启，避免院线片提前空挂</small>
+                    </div>
+                  </li>
                 </ul>
               </section>
             </div>
@@ -244,6 +254,36 @@
               <input v-model="form.run_once_after_save" type="checkbox" />
               <span><strong>保存后立即运行一次</strong><small>保存配置后立即刷新已启用榜单，不等待定时任务</small></span>
             </label>
+
+            <label class="rsc-switch rsc-col-2">
+              <input v-model="form.movie_wait_home_release" type="checkbox" />
+              <span>
+                <strong>电影仅在数字/实体发行后自动订阅（防空挂）</strong>
+                <small>仅作用于电影自动订阅，基于 TMDB 发行日延迟入队；剧集、动漫、综艺及卡片手动「+ 订阅」均不受影响</small>
+              </span>
+            </label>
+
+            <div class="rsc-field" :class="{ 'is-muted': !form.movie_wait_home_release }">
+              <label>提前订阅天数（数字/蓝光发行前 0–30 天）</label>
+              <input
+                v-model.number="form.movie_release_lead_days"
+                type="number"
+                min="0"
+                max="30"
+                placeholder="默认 3"
+              />
+            </div>
+
+            <div class="rsc-field" :class="{ 'is-muted': !form.movie_wait_home_release }">
+              <label>无数字日期兜底等待（院线后 0–180 天，0 不等待）</label>
+              <input
+                v-model.number="form.movie_release_fallback_days"
+                type="number"
+                min="0"
+                max="180"
+                placeholder="默认 45"
+              />
+            </div>
 
             <div class="rsc-field rsc-col-2">
               <label>RSS Worker 基础地址（填写自建域名）</label>
@@ -571,6 +611,9 @@ const form = reactive({
   only_movie: false,
   run_once_after_save: false,
   auto_subscribe: false,
+  movie_wait_home_release: false,
+  movie_release_lead_days: 3,
+  movie_release_fallback_days: 45,
   default_limit: 10,
   min_rating: '',
   min_votes: '',
@@ -1237,7 +1280,8 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 .rsc-switch--action { border-color: color-mix(in srgb, #8b5cf6 34%, var(--rs-border)); }
 .rsc-switch input[type='checkbox'] { flex: 0 0 auto; accent-color: var(--rs-primary); }
 
-.rsc-field { display: flex; flex-direction: column; gap: 5px; }
+.rsc-field { display: flex; flex-direction: column; gap: 5px; transition: opacity 0.16s ease; }
+.rsc-field.is-muted { opacity: 0.56; }
 .rsc-field label { font-size: 12px; font-weight: 600; color: var(--rs-muted); }
 .rsc-field input,
 .rsc-field select,
@@ -1461,6 +1505,10 @@ onBeforeUnmount(() => themeObserver?.disconnect())
   align-items: center;
   justify-content: center;
   margin-top: 1px;
+}
+.rsc-guard-ico.is-off {
+  background: var(--rs-soft);
+  color: var(--rs-muted);
 }
 .rsc-guard-list strong { display: block; font-size: 12px; font-weight: 650; color: var(--rs-fg); line-height: 1.3; }
 .rsc-guard-list small { display: block; font-size: 11px; color: var(--rs-muted); margin-top: 2px; line-height: 1.4; }

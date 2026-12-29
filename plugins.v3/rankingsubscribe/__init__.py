@@ -58,6 +58,7 @@ from .service import (
     build_effective_feeds,
     build_notification_payload,
     format_summary_notification,
+    prune_release_cache,
     subscribe_history_keys,
 )
 from .ui import _resolve_poster_url, build_form
@@ -304,7 +305,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe_icon.png"
-    plugin_version = "3.5.5"
+    plugin_version = "3.5.6"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -317,6 +318,7 @@ class RankingSubscribe(_PluginBase):
     _DATA_KEY_SUBSCRIPTION_HISTORY = "subscription_history"
     _DATA_KEY_SUBSCRIBED_KEYS = "subscribed_keys"
     _DATA_KEY_PENDING = "pending_confirm"
+    _DATA_KEY_RELEASE_CACHE = "movie_release_cache"
 
     def __init__(self):
         super().__init__()
@@ -470,6 +472,14 @@ class RankingSubscribe(_PluginBase):
                 "description": "返回统计、三区榜单海报、待确认池、历史记录与刷新状态",
             },
             {
+                "path": "/permissions",
+                "endpoint": self.api_permissions,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取插件页面权限",
+                "description": "供 MoviePilot V3 发现栏页面检查当前用户管理权限",
+            },
+            {
                 "path": "/presets",
                 "endpoint": self.api_presets,
                 "methods": ["GET"],
@@ -572,9 +582,13 @@ class RankingSubscribe(_PluginBase):
 
     # ---------- 内部执行逻辑 ----------
 
-    def _build_service(self) -> RankingSyncService:
+    def _build_service(
+        self,
+        release_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> RankingSyncService:
         proxies = getattr(settings, "PROXY", None)
-        req_get = RequestUtils(proxies=proxies, timeout=int(self._config.get("request_timeout") or 15))
+        req_timeout = int(self._config.get("request_timeout") or 15)
+        req_get = RequestUtils(proxies=proxies, timeout=req_timeout)
 
         def http_get(url: str, timeout: int = 15):
             return req_get.get_res(url=url)
@@ -585,6 +599,33 @@ class RankingSubscribe(_PluginBase):
                 return client.post_res(url=url, params=params, json=json)
             return client.get_res(url=url, params=params)
 
+        tmdb_api_key = str(getattr(settings, "TMDB_API_KEY", "") or "").strip()
+        tmdb_domain = (
+            str(getattr(settings, "TMDB_API_DOMAIN", "") or "api.themoviedb.org")
+            .strip()
+            .replace("https://", "")
+            .replace("http://", "")
+            .strip("/")
+            or "api.themoviedb.org"
+        )
+        release_timeout = min(req_timeout, 8)
+
+        def tmdb_release_fetcher(tmdb_id: str) -> Optional[Dict[str, Any]]:
+            if not tmdb_api_key or not tmdb_id:
+                return None
+            url = f"https://{tmdb_domain}/3/movie/{tmdb_id}/release_dates"
+            res = RequestUtils(proxies=proxies, timeout=release_timeout).get_res(
+                url=url,
+                params={"api_key": tmdb_api_key},
+            )
+            if not res or getattr(res, "status_code", 0) != 200:
+                return None
+            try:
+                data = res.json()
+                return data if isinstance(data, dict) else None
+            except Exception:
+                return None
+
         bridge = _MoviePilotV3Bridge(username=getattr(settings, "SUPERUSER", "admin") or "admin")
         return RankingSyncService(
             config=self._config,
@@ -592,6 +633,8 @@ class RankingSubscribe(_PluginBase):
             http_get=http_get,
             http_request=http_request,
             logger=logger,
+            release_cache=release_cache,
+            tmdb_release_fetcher=tmdb_release_fetcher if tmdb_api_key else None,
         )
 
     def _load_subscribed_keys(self) -> List[str]:
@@ -629,7 +672,8 @@ class RankingSubscribe(_PluginBase):
         if not self._lock.acquire(blocking=False):
             return {"success": False, "message": "已有刷新任务正在执行，请稍后再试"}
         try:
-            service = self._build_service()
+            release_cache = self.get_data(self._DATA_KEY_RELEASE_CACHE) or {}
+            service = self._build_service(release_cache=release_cache)
             existing_pending = self.get_data(self._DATA_KEY_PENDING) or []
             prev_sub_keys = self._load_subscribed_keys()
             summary = service.run_feeds(
@@ -638,6 +682,11 @@ class RankingSubscribe(_PluginBase):
                 previously_subscribed_keys=prev_sub_keys,
             )
             self._record_subscribed_keys(summary.get("newly_subscribed_keys") or [])
+            if service.release_cache_dirty:
+                self.save_data(
+                    self._DATA_KEY_RELEASE_CACHE,
+                    prune_release_cache(service.release_cache, max_entries=2000),
+                )
 
             # 合并到 latest_summary（单榜/单区刷新时保留其他榜单最新状态）
             prev_latest = self.get_data(self._DATA_KEY_LATEST) or {}
@@ -754,6 +803,10 @@ class RankingSubscribe(_PluginBase):
                 href = item.get("detail_url") or ""
         item["mp_href"] = href
         return item
+
+    def api_permissions(self) -> Dict[str, Any]:
+        """响应 MoviePilot V3 发现页权限检查，避免切换至「发现 → 榜单订阅」时出现 404 Not Found 弹窗。"""
+        return self._resp(True, "ok", {"can_manage": True})
 
     def api_state(self) -> Dict[str, Any]:
         feeds = build_effective_feeds(self._config)
@@ -933,6 +986,8 @@ class RankingSubscribe(_PluginBase):
                     if cur_status != new_status:
                         raw["status"] = new_status
                         raw["reason"] = new_reason
+                        if new_status in ("exists", "subscribed"):
+                            raw["release_gate"] = ""
                         changed = True
         except Exception as exc:
             logger.warning(f"[榜单订阅助手] 实时校准媒体库/订阅状态失败：{sanitize_log_text(str(exc))}")
@@ -1055,6 +1110,7 @@ class RankingSubscribe(_PluginBase):
                     it.get("title") == title and str(it.get("year") or "") == item.year
                 ):
                     it["status"] = "subscribed"
+                    it["release_gate"] = ""
                     changed = True
         if changed:
             self.save_data(self._DATA_KEY_LATEST, latest)

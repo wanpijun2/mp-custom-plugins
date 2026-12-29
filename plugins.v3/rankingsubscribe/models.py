@@ -149,6 +149,12 @@ class RankingItem:
     bangumi_rating: Optional[float] = None
     rank: Optional[int] = None
     air_date: str = ""
+    digital_release_date: str = ""
+    physical_release_date: str = ""
+    theatrical_release_date: str = ""
+    home_release_date: str = ""
+    home_release_type: str = ""  # digital / physical / ""
+    release_gate: str = ""  # waiting / ready / ""
     tmdb_id: Optional[str] = None
     imdb_id: Optional[str] = None
     douban_id: Optional[str] = None

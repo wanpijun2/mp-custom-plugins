@@ -3,6 +3,7 @@
 覆盖：手动刷新、定时配置、跨榜去重、电影/剧集隔离、BangumiTV API 缓存/待确认、RSS 失败容错、敏感信息脱敏、历史截断与通知生成。
 """
 
+from datetime import date
 import os
 import sys
 import types
@@ -77,7 +78,10 @@ from rankingsubscribe.service import (  # noqa: E402
     append_history,
     build_effective_feeds,
     build_notification_payload,
+    evaluate_movie_release_gate,
     format_summary_notification,
+    parse_tmdb_release_dates,
+    prune_release_cache,
 )
 from rankingsubscribe.ui import build_form, get_default_config  # noqa: E402
 
@@ -680,6 +684,294 @@ class TestRankingSubscribe(unittest.TestCase):
         block_titles = [b["title"] for b in payload["blocks"]]
         self.assertTrue(any("本次新增订阅" in t for t in block_titles))
         self.assertTrue(any("榜单明细" in t for t in block_titles))
+
+    def test_12_permissions_api_and_movie_release_gate(self):
+        # 1. /permissions 路由注册与返回值校验（修复发现页 404 Not Found 弹窗）
+        plugin = RankingSubscribe()
+        plugin.init_plugin({"enabled": True})
+        api_paths = {entry["path"]: entry for entry in plugin.get_api()}
+        self.assertIn("/permissions", api_paths)
+        self.assertEqual(api_paths["/permissions"]["methods"], ["GET"])
+        perm_resp = plugin.api_permissions()
+        self.assertTrue(perm_resp["success"])
+        self.assertTrue(perm_resp["data"]["can_manage"])
+
+        # 默认配置：防空挂开关默认关闭，不影响既有用户行为
+        defaults = get_default_config()
+        self.assertFalse(defaults["movie_wait_home_release"])
+        self.assertEqual(defaults["movie_release_lead_days"], 3)
+        self.assertEqual(defaults["movie_release_fallback_days"], 45)
+
+        # 2. TMDB release_dates 解析（取全球最早的数字 type=4 / 实体 type=5 / 院线 type=3,2）
+        parsed = parse_tmdb_release_dates(
+            {
+                "id": 1001,
+                "results": [
+                    {
+                        "iso_3166_1": "US",
+                        "release_dates": [
+                            {"type": 3, "release_date": "2026-04-01T00:00:00.000Z"},
+                            {"type": 4, "release_date": "2026-05-15T00:00:00.000Z"},
+                            {"type": 5, "release_date": "2026-06-10T00:00:00.000Z"},
+                        ],
+                    },
+                    {
+                        "iso_3166_1": "GB",
+                        "release_dates": [
+                            {"type": 4, "release_date": "2026-05-10T00:00:00.000Z"},
+                            {"type": 1, "release_date": "2026-02-01T00:00:00.000Z"},
+                        ],
+                    },
+                ],
+            }
+        )
+        self.assertEqual(parsed["digital_release_date"], "2026-05-10")
+        self.assertEqual(parsed["physical_release_date"], "2026-06-10")
+        self.assertEqual(parsed["theatrical_release_date"], "2026-04-01")
+        self.assertEqual(parsed["home_release_date"], "2026-05-10")
+        self.assertEqual(parsed["home_release_type"], "digital")
+
+        # 实体早于数字时取 physical
+        parsed_phy = parse_tmdb_release_dates(
+            {
+                "results": [
+                    {
+                        "iso_3166_1": "JP",
+                        "release_dates": [
+                            {"type": 5, "release_date": "2026-07-01T00:00:00.000Z"},
+                            {"type": 4, "release_date": "2026-07-20T00:00:00.000Z"},
+                        ],
+                    }
+                ]
+            }
+        )
+        self.assertEqual(parsed_phy["home_release_date"], "2026-07-01")
+        self.assertEqual(parsed_phy["home_release_type"], "physical")
+
+        # 3. 门控逻辑单元测试（提前天数、国产片院线兜底、兜底=0、未知日期 fail-open、剧集不拦截）
+        movie_digital = RankingItem(
+            title="数字大片",
+            media_type="movie",
+            home_release_date="2026-05-10",
+            home_release_type="digital",
+        )
+        ok_early, reason_early = evaluate_movie_release_gate(
+            movie_digital, today=date(2026, 5, 5), lead_days=3, fallback_days=45
+        )
+        self.assertFalse(ok_early)
+        self.assertIn("2026-05-10", reason_early)
+        self.assertIn("2026-05-07", reason_early)
+
+        ok_lead, _ = evaluate_movie_release_gate(
+            movie_digital, today=date(2026, 5, 7), lead_days=3, fallback_days=45
+        )
+        self.assertTrue(ok_lead)
+
+        # 无数字发行日的国产片：院线 2026-04-01 + 45 天 = 2026-05-16
+        movie_cn = RankingItem(
+            title="国产院线片",
+            media_type="movie",
+            theatrical_release_date="2026-04-01",
+        )
+        ok_cn_wait, _ = evaluate_movie_release_gate(
+            movie_cn, today=date(2026, 4, 20), lead_days=3, fallback_days=45
+        )
+        self.assertFalse(ok_cn_wait)
+        ok_cn_pass, _ = evaluate_movie_release_gate(
+            movie_cn, today=date(2026, 5, 16), lead_days=3, fallback_days=45
+        )
+        self.assertTrue(ok_cn_pass)
+        # fallback_days = 0 时不等待，立即放行
+        ok_cn_zero, _ = evaluate_movie_release_gate(
+            movie_cn, today=date(2026, 4, 2), lead_days=3, fallback_days=0
+        )
+        self.assertTrue(ok_cn_zero)
+
+        # 完全无发行日期时 fail-open
+        ok_unknown, _ = evaluate_movie_release_gate(
+            RankingItem(title="老电影", media_type="movie"),
+            today=date(2026, 5, 1),
+            lead_days=3,
+            fallback_days=45,
+        )
+        self.assertTrue(ok_unknown)
+
+        # 4. 端到端集成测试：开启门控 -> 未到提前窗口被暂缓且不入取消黑名单；到期后自动订阅；剧集/接口报错/多榜均正常
+        rss_movies = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>电影榜</title>
+<item><title>待出源大片 (2026)</title><link>https://www.themoviedb.org/movie/770001</link><guid>m-770001</guid><description>TMDB 8.2</description></item>
+<item><title>国产热映片 (2026)</title><link>https://www.themoviedb.org/movie/770002</link><guid>m-770002</guid><description>TMDB 7.8</description></item>
+<item><title>接口报错片 (2026)</title><link>https://www.themoviedb.org/movie/770003</link><guid>m-770003</guid><description>TMDB 7.6</description></item>
+</channel></rss>"""
+        rss_dup_movie = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>豆瓣电影榜</title>
+<item><title>待出源大片 (2026)</title><link>https://movie.douban.com/subject/3770001/</link><guid>db-3770001</guid><description>豆瓣 8.2</description></item>
+</channel></rss>"""
+        rss_tv = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>热门剧集</title>
+<item><title>热播新剧 (2026)</title><link>https://www.themoviedb.org/tv/880001</link><guid>tv-880001</guid><description>TMDB 8.5</description></item>
+</channel></rss>"""
+
+        class ReleaseBridge(FakeMediaBridge):
+            def recognize(self, item):
+                if item.media_type == "tv" or item.tmdb_id == "880001":
+                    return {
+                        "tmdb_id": "880001",
+                        "title": "热播新剧",
+                        "year": "2026",
+                        "media_type": "tv",
+                        "season": 1,
+                        "confident": True,
+                    }
+                if "待出源大片" in item.title:
+                    tid = "770001"
+                elif "国产热映片" in item.title:
+                    tid = "770002"
+                else:
+                    tid = "770003"
+                return {
+                    "tmdb_id": tid,
+                    "title": item.title,
+                    "year": "2026",
+                    "media_type": "movie",
+                    "poster": f"https://image.tmdb.org/t/p/w500/{tid}.jpg",
+                    "confident": True,
+                }
+
+        def fake_release_fetcher(tmdb_id: str):
+            if tmdb_id == "770001":
+                return {
+                    "results": [
+                        {
+                            "iso_3166_1": "US",
+                            "release_dates": [
+                                {"type": 3, "release_date": "2026-04-01T00:00:00.000Z"},
+                                {"type": 4, "release_date": "2026-05-10T00:00:00.000Z"},
+                            ],
+                        }
+                    ]
+                }
+            if tmdb_id == "770002":
+                return {
+                    "results": [
+                        {
+                            "iso_3166_1": "CN",
+                            "release_dates": [
+                                {"type": 3, "release_date": "2026-04-20T00:00:00.000Z"},
+                            ],
+                        }
+                    ]
+                }
+            # 770003 模拟网络超时/异常，必须 fail-open 且不写入缓存
+            raise RuntimeError("tmdb timeout")
+
+        f_m1 = FeedConfig(
+            id="f_m1", name="电影榜", section="movie", source="tmdb", media_type="movie",
+            url="https://demo.workers.dev/m1", enabled=True, subscribe=True,
+        )
+        f_m2 = FeedConfig(
+            id="f_m2", name="豆瓣电影榜", section="movie", source="douban", media_type="movie",
+            url="https://demo.workers.dev/m2", enabled=True, subscribe=True,
+        )
+        f_tv = FeedConfig(
+            id="f_tv", name="热门剧集", section="tv", source="tmdb", media_type="tv",
+            url="https://demo.workers.dev/tv", enabled=True, subscribe=True,
+        )
+
+        def fake_get(url, timeout=15):
+            if url.endswith("/m1"):
+                return FakeResponse(200, rss_movies)
+            if url.endswith("/m2"):
+                return FakeResponse(200, rss_dup_movie)
+            if url.endswith("/tv"):
+                return FakeResponse(200, rss_tv)
+            return FakeResponse(404, "")
+
+        # 4a) 2026-05-05（距 05-10 还有 5 天 > lead 3 天）：770001/770002 被暂缓，770003(报错 fail-open) 和 880001(剧集) 正常订阅
+        bridge_1 = ReleaseBridge()
+        shared_cache = {}
+        svc_day1 = RankingSyncService(
+            config={
+                "worker_base_url": "https://demo.workers.dev",
+                "auto_subscribe": True,
+                "movie_wait_home_release": True,
+                "movie_release_lead_days": 3,
+                "movie_release_fallback_days": 45,
+            },
+            bridge=bridge_1,
+            http_get=fake_get,
+            http_request=lambda *a, **kw: FakeResponse(200, json_data={}),
+            release_cache=shared_cache,
+            tmdb_release_fetcher=fake_release_fetcher,
+            today_fn=lambda: date(2026, 5, 5),
+        )
+        sum_day1 = svc_day1.run_feeds([f_m1, f_m2, f_tv])
+        m1_items = sum_day1["feeds"][0]["items"]
+        self.assertEqual(m1_items[0]["status"], "skipped")
+        self.assertEqual(m1_items[0]["release_gate"], "waiting")
+        self.assertEqual(m1_items[0]["home_release_date"], "2026-05-10")
+        self.assertEqual(m1_items[1]["status"], "skipped")
+        self.assertEqual(m1_items[1]["release_gate"], "waiting")
+        self.assertEqual(m1_items[2]["status"], "subscribed")  # fail-open
+        self.assertEqual(sum_day1["feeds"][2]["items"][0]["status"], "subscribed")  # 剧集不受影响
+
+        # 多榜条目继承发行日期与 waiting 状态
+        dup_item = sum_day1["feeds"][1]["items"][0]
+        self.assertEqual(dup_item["home_release_date"], "2026-05-10")
+        self.assertEqual(dup_item["release_gate"], "waiting")
+
+        # 报错项不入缓存，成功项入缓存；被暂缓项不写入 newly_subscribed_keys
+        self.assertIn("770001", svc_day1.release_cache)
+        self.assertIn("770002", svc_day1.release_cache)
+        self.assertNotIn("770003", svc_day1.release_cache)
+        self.assertFalse(any("770001" in k for k in sum_day1["newly_subscribed_keys"]))
+
+        # 4b) 2026-05-07（进入提前 3 天窗口），复用缓存且携带 day1 的 prev_sub_keys，770001 自动放行订阅！
+        bridge_2 = ReleaseBridge()
+        svc_day2 = RankingSyncService(
+            config={
+                "worker_base_url": "https://demo.workers.dev",
+                "auto_subscribe": True,
+                "movie_wait_home_release": True,
+                "movie_release_lead_days": 3,
+                "movie_release_fallback_days": 45,
+            },
+            bridge=bridge_2,
+            http_get=fake_get,
+            http_request=lambda *a, **kw: FakeResponse(200, json_data={}),
+            release_cache=svc_day1.release_cache,
+            tmdb_release_fetcher=fake_release_fetcher,
+            today_fn=lambda: date(2026, 5, 7),
+        )
+        sum_day2 = svc_day2.run_feeds([f_m1], previously_subscribed_keys=sum_day1["newly_subscribed_keys"])
+        m1_day2 = sum_day2["feeds"][0]["items"]
+        self.assertEqual(m1_day2[0]["status"], "subscribed")
+        self.assertEqual(m1_day2[0]["release_gate"], "ready")
+        self.assertEqual(m1_day2[1]["status"], "skipped")  # 国产片 04-20+45d=06-04，仍等待
+
+        # 4c) 开关关闭时，即使在 2026-05-05 也直接订阅（100% 保持原行为）
+        bridge_off = ReleaseBridge()
+        svc_off = RankingSyncService(
+            config={
+                "worker_base_url": "https://demo.workers.dev",
+                "auto_subscribe": True,
+                "movie_wait_home_release": False,
+            },
+            bridge=bridge_off,
+            http_get=fake_get,
+            http_request=lambda *a, **kw: FakeResponse(200, json_data={}),
+            release_cache=svc_day1.release_cache,
+            tmdb_release_fetcher=fake_release_fetcher,
+            today_fn=lambda: date(2026, 5, 5),
+        )
+        sum_off = svc_off.run_feeds([f_m1])
+        self.assertEqual(sum_off["feeds"][0]["items"][0]["status"], "subscribed")
+
+        # 缓存裁剪校验
+        big_cache = {str(i): {"fetched_at": f"2026-05-01 00:{i // 60:02d}:{i % 60:02d}"} for i in range(5)}
+        pruned = prune_release_cache(big_cache, max_entries=3)
+        self.assertEqual(len(pruned), 3)
+        self.assertIn("4", pruned)
 
 
 if __name__ == "__main__":

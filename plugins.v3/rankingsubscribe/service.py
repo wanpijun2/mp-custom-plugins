@@ -3,8 +3,9 @@
 """
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import date, datetime, timedelta
 import json
+import threading
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Set, Tuple
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
@@ -236,6 +237,151 @@ def _to_int(val: Any) -> Optional[int]:
         return None
 
 
+def _parse_int_clamped(val: Any, default: int, min_val: int, max_val: int) -> int:
+    if val is None or val == "":
+        return default
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(min_val, min(max_val, num))
+
+
+def _parse_iso_date(raw: Any) -> Optional[date]:
+    text = str(raw or "").strip()
+    if len(text) < 10:
+        return None
+    prefix = text[:10]
+    try:
+        parsed = datetime.strptime(prefix, "%Y-%m-%d").date()
+        if parsed.year < 1900 or parsed.year > 2100:
+            return None
+        return parsed
+    except ValueError:
+        return None
+
+
+def parse_tmdb_release_dates(payload: Any) -> Dict[str, str]:
+    """
+    解析 TMDB `/3/movie/{id}/release_dates` 响应，提取全球最早的数字发行(type=4)、
+    实体/蓝光发行(type=5)与院线上映(type=3/2)日期，并计算最早可出源日期 home_release_date。
+    """
+    digital_dates: List[date] = []
+    physical_dates: List[date] = []
+    theatrical_dates: List[date] = []
+
+    results = payload.get("results") if isinstance(payload, dict) else None
+    if isinstance(results, list):
+        for country in results:
+            if not isinstance(country, dict):
+                continue
+            entries = country.get("release_dates")
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                try:
+                    rtype = int(entry.get("type") or 0)
+                except (TypeError, ValueError):
+                    continue
+                dt = _parse_iso_date(entry.get("release_date"))
+                if dt is None:
+                    continue
+                if rtype == 4:
+                    digital_dates.append(dt)
+                elif rtype == 5:
+                    physical_dates.append(dt)
+                elif rtype in (3, 2):
+                    theatrical_dates.append(dt)
+
+    digital_str = min(digital_dates).isoformat() if digital_dates else ""
+    physical_str = min(physical_dates).isoformat() if physical_dates else ""
+    theatrical_str = min(theatrical_dates).isoformat() if theatrical_dates else ""
+
+    home_str = ""
+    home_type = ""
+    if digital_str and physical_str:
+        if digital_str <= physical_str:
+            home_str, home_type = digital_str, "digital"
+        else:
+            home_str, home_type = physical_str, "physical"
+    elif digital_str:
+        home_str, home_type = digital_str, "digital"
+    elif physical_str:
+        home_str, home_type = physical_str, "physical"
+
+    return {
+        "digital_release_date": digital_str,
+        "physical_release_date": physical_str,
+        "theatrical_release_date": theatrical_str,
+        "home_release_date": home_str,
+        "home_release_type": home_type,
+    }
+
+
+def evaluate_movie_release_gate(
+    item: RankingItem,
+    today: Optional[date] = None,
+    lead_days: int = 3,
+    fallback_days: int = 45,
+) -> Tuple[bool, str]:
+    """
+    判断电影是否满足“数字/实体发行后自动订阅”放行条件。
+    返回 (是否允许自动订阅, 未放行时的原因文案)；任何信息缺失时默认 fail-open 放行。
+    """
+    if item.media_type != "movie":
+        return True, ""
+
+    cur_day = today or datetime.now().date()
+    lead = max(0, min(30, int(lead_days)))
+    fallback = max(0, min(180, int(fallback_days)))
+
+    home_dt = _parse_iso_date(item.home_release_date)
+    if home_dt is not None:
+        trigger_dt = home_dt - timedelta(days=lead)
+        if cur_day >= trigger_dt:
+            return True, ""
+        kind_cn = "蓝光/实体" if item.home_release_type == "physical" else "数字"
+        if lead > 0:
+            return (
+                False,
+                f"预计 {home_dt.isoformat()} {kind_cn}发行（提前 {lead} 天即 {trigger_dt.isoformat()} 起自动订阅）",
+            )
+        return False, f"预计 {home_dt.isoformat()} {kind_cn}发行（到期自动订阅）"
+
+    # 无数字/实体日期（常见于国产院线片）时，按院线上映日 + 兜底天数放行；fallback=0 时直接放行
+    if fallback <= 0:
+        return True, ""
+
+    theatrical_dt = _parse_iso_date(item.theatrical_release_date) or _parse_iso_date(item.air_date)
+    if theatrical_dt is not None:
+        trigger_dt = theatrical_dt + timedelta(days=fallback)
+        if cur_day >= trigger_dt:
+            return True, ""
+        return (
+            False,
+            f"暂无数字发行日（院线 {theatrical_dt.isoformat()}，满 {fallback} 天即 {trigger_dt.isoformat()} 起自动订阅）",
+        )
+
+    # 无法获取任何发行日期时 fail-open，绝不误拦截
+    return True, ""
+
+
+def prune_release_cache(
+    cache: Dict[str, Dict[str, Any]], max_entries: int = 2000
+) -> Dict[str, Dict[str, Any]]:
+    """限制电影发行日缓存体积，按 fetched_at 保留最近 max_entries 条。"""
+    if not isinstance(cache, dict) or len(cache) <= max_entries:
+        return dict(cache) if isinstance(cache, dict) else {}
+    ordered = sorted(
+        ((str(k), v) for k, v in cache.items() if isinstance(v, dict)),
+        key=lambda kv: str(kv[1].get("fetched_at") or ""),
+        reverse=True,
+    )
+    return dict(ordered[:max_entries])
+
+
 def subscribe_history_keys(item: RankingItem) -> List[str]:
     """生成用于「防止取消订阅后反复回订」的唯一键（剧集带季号，避免拦截后续新季）。"""
     base_keys = item.dedup_keys()
@@ -255,12 +401,22 @@ class RankingSyncService:
         http_get: Callable[..., Any],
         http_request: Callable[..., Any],
         logger: Any = None,
+        release_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+        tmdb_release_fetcher: Optional[Callable[[str], Optional[Dict[str, Any]]]] = None,
+        today_fn: Optional[Callable[[], date]] = None,
     ):
         self.config = config
         self.bridge = bridge
         self.http_get = http_get
         self.http_request = http_request
         self.logger = logger
+        self.release_cache: Dict[str, Dict[str, Any]] = (
+            dict(release_cache) if isinstance(release_cache, dict) else {}
+        )
+        self.release_cache_dirty: bool = False
+        self._release_cache_lock = threading.Lock()
+        self.tmdb_release_fetcher = tmdb_release_fetcher
+        self.today_fn = today_fn
         self.bgm_client = BangumiClient(
             api_base=config.get("bgm_api_base") or DEFAULT_BANGUMI_API_BASE,
             access_token=config.get("bgm_access_token") or "",
@@ -451,7 +607,10 @@ class RankingSyncService:
         def _worker(pair: Tuple[int, RankingItem]) -> Tuple[int, Optional[Dict[str, Any]]]:
             idx, it = pair
             try:
-                return idx, self.bridge.recognize(it)
+                rec = self.bridge.recognize(it)
+                if rec and rec.get("media_type") == "movie" and rec.get("tmdb_id"):
+                    self._fetch_movie_release_info(str(rec["tmdb_id"]))
+                return idx, rec
             except Exception as exc:
                 self._log("warning", f"并发识别「{it.title}」异常：{exc}")
                 return idx, None
@@ -461,6 +620,62 @@ class RankingSyncService:
             for idx, rec in pool.map(_worker, candidates):
                 results[idx] = rec
         return results
+
+    def _is_release_cache_fresh(self, entry: Dict[str, Any]) -> bool:
+        fetched_raw = str(entry.get("fetched_at") or "").strip()
+        if not fetched_raw:
+            return False
+        try:
+            fetched_dt = datetime.strptime(fetched_raw, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return False
+        now_dt = datetime.now()
+        age_hours = (now_dt - fetched_dt).total_seconds() / 3600.0
+        if age_hours < 0:
+            return True
+        home_dt = _parse_iso_date(entry.get("home_release_date"))
+        today_val = self.today_fn() if callable(self.today_fn) else now_dt.date()
+        # 已发行超过 30 天的老电影缓存 30 天，未出源/近期影片每 24 小时刷新一次
+        if home_dt is not None and home_dt <= (today_val - timedelta(days=30)):
+            return age_hours < 24 * 30
+        return age_hours < 24
+
+    def _fetch_movie_release_info(self, tmdb_id: str) -> Optional[Dict[str, str]]:
+        tid = str(tmdb_id or "").strip()
+        if not tid or not tid.isdigit():
+            return None
+        with self._release_cache_lock:
+            cached = self.release_cache.get(tid)
+            if isinstance(cached, dict) and self._is_release_cache_fresh(cached):
+                return cached
+        if not callable(self.tmdb_release_fetcher):
+            return None
+        try:
+            payload = self.tmdb_release_fetcher(tid)
+        except Exception as exc:
+            self._log("debug", f"获取电影 TMDB({tid}) 发行日期失败：{exc}")
+            return None
+        if not isinstance(payload, dict):
+            return None
+        parsed = parse_tmdb_release_dates(payload)
+        entry = dict(parsed)
+        entry["fetched_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._release_cache_lock:
+            self.release_cache[tid] = entry
+            self.release_cache_dirty = True
+        return entry
+
+    def _apply_movie_release_info(self, item: RankingItem) -> None:
+        if item.media_type != "movie" or not item.tmdb_id:
+            return
+        info = self._fetch_movie_release_info(item.tmdb_id)
+        if not info:
+            return
+        item.digital_release_date = str(info.get("digital_release_date") or "")
+        item.physical_release_date = str(info.get("physical_release_date") or "")
+        item.theatrical_release_date = str(info.get("theatrical_release_date") or "")
+        item.home_release_date = str(info.get("home_release_date") or "")
+        item.home_release_type = str(info.get("home_release_type") or "")
 
     def _fill_missing_douban_posters(self, items: List[RankingItem], timeout: int = 15) -> None:
         """为没有 poster 的豆瓣条目补取封面，失败时保留原条目继续处理。"""
@@ -524,6 +739,18 @@ class RankingSyncService:
             item.rating_count = dup.rating_count
         if not item.airing_status and dup.airing_status:
             item.airing_status = dup.airing_status
+        if not item.digital_release_date and dup.digital_release_date:
+            item.digital_release_date = dup.digital_release_date
+        if not item.physical_release_date and dup.physical_release_date:
+            item.physical_release_date = dup.physical_release_date
+        if not item.theatrical_release_date and dup.theatrical_release_date:
+            item.theatrical_release_date = dup.theatrical_release_date
+        if not item.home_release_date and dup.home_release_date:
+            item.home_release_date = dup.home_release_date
+        if not item.home_release_type and dup.home_release_type:
+            item.home_release_type = dup.home_release_type
+        if not item.release_gate and dup.release_gate:
+            item.release_gate = dup.release_gate
 
     def _process_single_item(
         self,
@@ -611,6 +838,8 @@ class RankingSyncService:
 
         record.recognized_count += 1
         self._merge_recognized(item, recognized, feed)
+        if item.media_type == "movie" and item.tmdb_id:
+            self._apply_movie_release_info(item)
 
         # 识别后再复核一次仅电影 & 评分人数（有些 RSS 无评分人数，识别后由 TMDB 补全）
         if only_movie and item.media_type != "movie":
@@ -673,6 +902,38 @@ class RankingSyncService:
             item.reason = "历史已订阅过（取消后不再自动回订）"
             record.exists_count += 1
             return
+
+        # 7.6 电影数字/实体发行日防空挂门控（可选开关，仅作用于电影，不影响剧集与手动订阅）
+        if (
+            bool(self.config.get("movie_wait_home_release", False))
+            and item.media_type == "movie"
+        ):
+            lead_days = _parse_int_clamped(
+                self.config.get("movie_release_lead_days"),
+                default=3,
+                min_val=0,
+                max_val=30,
+            )
+            fallback_days = _parse_int_clamped(
+                self.config.get("movie_release_fallback_days"),
+                default=45,
+                min_val=0,
+                max_val=180,
+            )
+            today_val = self.today_fn() if callable(self.today_fn) else None
+            allow_sub, gate_reason = evaluate_movie_release_gate(
+                item,
+                today=today_val,
+                lead_days=lead_days,
+                fallback_days=fallback_days,
+            )
+            if not allow_sub:
+                item.status = "skipped"
+                item.release_gate = "waiting"
+                item.reason = gate_reason
+                record.exists_count += 1
+                return
+            item.release_gate = "ready"
 
         # 8. 创建订阅
         ok, msg = self.bridge.add_subscribe(recognized, item)
