@@ -236,7 +236,7 @@
                 class="rs-calendar-run"
               >
                 <span class="rs-calendar-run-time">{{ compactDate(run.finished_at || run.started_at) }}</span>
-                <span class="rs-calendar-run-source">{{ run.feed_name || run.source_name || '榜单刷新' }}</span>
+                <span class="rs-calendar-run-source" :title="calendarRunTitle(run)">{{ calendarRunLabel(run) }}</span>
                 <span class="rs-calendar-run-counts"><b>+{{ Number(run.subscribed_count || 0) }}</b> · 已存在 {{ Number(run.exists_count || 0) }}<em v-if="Number(run.failed_count || 0)"> · 失败 {{ Number(run.failed_count || 0) }}</em></span>
               </div>
             </div>
@@ -657,6 +657,24 @@ function selectCalendarDay(key) {
 function compactDate(value) {
   const text = String(value || '')
   return text.length >= 16 ? text.slice(5, 16) : text || '—'
+}
+
+function calendarRunLabel(run) {
+  if (run?.feed_name || run?.source_name) return run.feed_name || run.source_name
+  const feeds = Array.isArray(run?.feeds) ? run.feeds : []
+  if (feeds.length === 1) return feeds[0]?.feed_name || '单榜刷新'
+  if (feeds.length > 1) {
+    const first = feeds[0]?.feed_name || '榜单'
+    return `${first} 等 ${feeds.length} 榜`
+  }
+  const cnt = Number(run?.feed_count || 0)
+  return cnt > 0 ? `刷新 ${cnt} 个榜单` : '榜单刷新'
+}
+
+function calendarRunTitle(run) {
+  const feeds = Array.isArray(run?.feeds) ? run.feeds : []
+  const names = feeds.map(f => f?.feed_name).filter(Boolean)
+  return names.length ? names.join('、') : calendarRunLabel(run)
 }
 
 function showToast(text, type = 'info') {

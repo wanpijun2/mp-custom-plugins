@@ -1048,6 +1048,70 @@ class TestRankingSubscribe(unittest.TestCase):
             "https://img9.doubanio.com/view/photo/s_ratio_poster/p3900002.jpg",
         )
 
+    def test_14_latest_summary_prunes_disabled_feeds(self):
+        plugin = RankingSubscribe()
+        plugin.init_plugin(
+            {
+                "enabled": True,
+                "worker_base_url": "https://demo.workers.dev",
+                "enabled_movie_feeds": ["tmdb_movie_chinese"],
+                "enabled_tv_feeds": [],
+                "enabled_bgm_feeds": [],
+                "bgm_enabled": False,
+                "notify": False,
+            }
+        )
+        # 模拟历史上曾启用、现已停用的旧榜残留在 latest_summary
+        plugin.save_data(
+            plugin._DATA_KEY_LATEST,
+            {
+                "finished_at": "2026-12-28 08:00:00",
+                "feeds": [
+                    {"feed_id": "tmdb_movie_global", "feed_name": "已停用的旧榜", "items": []},
+                    {"feed_id": "tmdb_movie_chinese", "feed_name": "华语热门电影", "items": []},
+                ],
+            },
+        )
+
+        class _FakeSvc:
+            release_cache_dirty = False
+            release_cache = {}
+
+            def run_feeds(self, target_feeds, **kwargs):
+                return {
+                    "started_at": "2026-12-29 17:45:00",
+                    "finished_at": "2026-12-29 17:45:02",
+                    "feed_count": 1,
+                    "subscribed_count": 0,
+                    "exists_count": 1,
+                    "filtered_count": 0,
+                    "pending_confirm_count": 0,
+                    "failed_count": 0,
+                    "feeds": [
+                        {
+                            "feed_id": "tmdb_movie_chinese",
+                            "feed_name": "华语热门电影",
+                            "items": [],
+                            "subscribed_count": 0,
+                            "exists_count": 1,
+                            "failed_count": 0,
+                        }
+                    ],
+                    "pending_confirm": [],
+                    "failed_items": [],
+                    "newly_subscribed_keys": [],
+                    "newly_subscribed_items": [],
+                }
+
+        plugin._build_service = lambda release_cache=None: _FakeSvc()
+        target = [f for f in build_effective_feeds(plugin._config) if f.enabled]
+        res = plugin._execute_feeds(target, send_notify=False)
+        self.assertTrue(res["success"])
+        saved = plugin.get_data(plugin._DATA_KEY_LATEST)
+        saved_ids = [f["feed_id"] for f in saved["feeds"]]
+        self.assertEqual(saved_ids, ["tmdb_movie_chinese"])
+        self.assertNotIn("tmdb_movie_global", saved_ids)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

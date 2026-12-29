@@ -305,7 +305,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe_icon.png"
-    plugin_version = "3.5.7"
+    plugin_version = "3.5.8"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -688,15 +688,23 @@ class RankingSubscribe(_PluginBase):
                     prune_release_cache(service.release_cache, max_entries=2000),
                 )
 
-            # 合并到 latest_summary（单榜/单区刷新时保留其他榜单最新状态）
+            # 合并到 latest_summary（单榜/单区刷新时保留其他已启用榜单最新状态，同时清理已停用的旧榜缓存）
             prev_latest = self.get_data(self._DATA_KEY_LATEST) or {}
+            enabled_ids = {f.id for f in build_effective_feeds(self._config) if f.enabled}
+            target_ids = {
+                f["feed_id"]
+                for f in (summary.get("feeds") or [])
+                if isinstance(f, dict) and f.get("feed_id")
+            }
+            keep_ids = enabled_ids | target_ids
             prev_map = {
                 f["feed_id"]: f
                 for f in (prev_latest.get("feeds") or [])
-                if isinstance(f, dict) and f.get("feed_id")
+                if isinstance(f, dict) and f.get("feed_id") and f["feed_id"] in keep_ids
             }
             for f in summary.get("feeds") or []:
-                prev_map[f["feed_id"]] = f
+                if isinstance(f, dict) and f.get("feed_id"):
+                    prev_map[f["feed_id"]] = f
 
             merged_latest = dict(summary)
             merged_latest["feeds"] = list(prev_map.values())
@@ -994,19 +1002,7 @@ class RankingSubscribe(_PluginBase):
             return
 
         if changed:
-            # 校准后同步重算各榜和顶部概览统计，避免卡片标签与统计数字不一致
-            total_exists = 0
-            total_sub = 0
-            for feed in feeds_data:
-                items = feed.get("items") or []
-                f_exists = sum(1 for it in items if it.get("status") == "exists")
-                f_sub = sum(1 for it in items if it.get("status") == "subscribed")
-                feed["exists_count"] = f_exists
-                feed["subscribed_count"] = f_sub
-                total_exists += f_exists
-                total_sub += f_sub
-            latest["exists_count"] = total_exists
-            latest["subscribed_count"] = total_sub
+            # 仅持久化校准后的卡片状态，不覆写最近一次刷新的「本次新增 / 本次已存在」统计数字
             try:
                 self.save_data(self._DATA_KEY_LATEST, latest)
             except Exception as exc:
