@@ -296,6 +296,7 @@ class RankingSyncService:
         seen_map: Dict[str, RankingItem] = {}
         prev_sub_keys: Set[str] = set(previously_subscribed_keys or [])
         newly_sub_keys: List[str] = []
+        newly_sub_items: List[Dict[str, Any]] = []
         feed_records: List[FeedRunRecord] = []
         pending_confirm: Dict[str, Dict[str, Any]] = {
             p["primary_key"]: p for p in (existing_pending or []) if isinstance(p, dict) and p.get("primary_key")
@@ -378,6 +379,7 @@ class RankingSyncService:
                         min_votes=eff_min_votes,
                         prev_sub_keys=prev_sub_keys,
                         newly_sub_keys=newly_sub_keys,
+                        newly_sub_items=newly_sub_items,
                         pre_recognized=pre_recognized.get(idx),
                         has_pre_recognized=(idx in pre_recognized),
                     )
@@ -416,6 +418,7 @@ class RankingSyncService:
             "pending_confirm": list(pending_confirm.values()),
             "failed_items": failed_items,
             "newly_subscribed_keys": newly_sub_keys,
+            "newly_subscribed_items": newly_sub_items,
         }
         return summary
 
@@ -469,8 +472,10 @@ class RankingSyncService:
             if item.poster or not douban_id:
                 continue
             if douban_id in _DOUBAN_POSTER_CACHE:
-                item.poster = _DOUBAN_POSTER_CACHE[douban_id]
-                continue
+                cached_poster = _DOUBAN_POSTER_CACHE[douban_id]
+                if cached_poster:
+                    item.poster = cached_poster
+                    continue
             try:
                 lookup_count += 1
                 response = self.http_get(
@@ -484,11 +489,41 @@ class RankingSyncService:
                 if isinstance(cover, dict):
                     poster = str(cover.get("url") or cover.get("normal") or "")
                 poster = poster.strip()
-                _DOUBAN_POSTER_CACHE[douban_id] = poster
                 if poster:
+                    _DOUBAN_POSTER_CACHE[douban_id] = poster
                     item.poster = poster
             except Exception:
-                _DOUBAN_POSTER_CACHE.setdefault(douban_id, "")
+                pass
+
+    @staticmethod
+    def _inherit_duplicate_metadata(item: RankingItem, dup: RankingItem) -> None:
+        """跨榜去重命中时，继承原条目已识别到的海报、TMDB ID 与详情路径，避免「多榜」卡片缺封面。"""
+        if not item.poster and dup.poster:
+            item.poster = dup.poster
+        if not item.tmdb_id and dup.tmdb_id:
+            item.tmdb_id = dup.tmdb_id
+        if not item.imdb_id and dup.imdb_id:
+            item.imdb_id = dup.imdb_id
+        if not item.douban_id and dup.douban_id:
+            item.douban_id = dup.douban_id
+        if not item.bangumi_id and dup.bangumi_id:
+            item.bangumi_id = dup.bangumi_id
+        if not item.mp_detail_path and dup.mp_detail_path:
+            item.mp_detail_path = dup.mp_detail_path
+        if not item.overview and dup.overview:
+            item.overview = dup.overview
+        if not item.year and dup.year:
+            item.year = dup.year
+        if item.media_type == "tv" and not item.season and dup.season:
+            item.season = dup.season
+        if item.tmdb_rating is None and dup.tmdb_rating is not None:
+            item.tmdb_rating = dup.tmdb_rating
+        if item.rating is None and dup.rating is not None:
+            item.rating = dup.rating
+        if item.rating_count is None and dup.rating_count is not None:
+            item.rating_count = dup.rating_count
+        if not item.airing_status and dup.airing_status:
+            item.airing_status = dup.airing_status
 
     def _process_single_item(
         self,
@@ -503,6 +538,7 @@ class RankingSyncService:
         min_votes: Optional[int],
         prev_sub_keys: Optional[Set[str]] = None,
         newly_sub_keys: Optional[List[str]] = None,
+        newly_sub_items: Optional[List[Dict[str, Any]]] = None,
         pre_recognized: Optional[Dict[str, Any]] = None,
         has_pre_recognized: bool = False,
     ) -> None:
@@ -525,13 +561,14 @@ class RankingSyncService:
             record.filtered_count += 1
             return
 
-        # 3. 识别前先查跨榜单去重（继承原条目的真实状态，不强行标记为已入库）
+        # 3. 识别前先查跨榜单去重（继承原条目的真实状态与已识别元数据，避免多榜卡片丢海报）
         dup = self._find_duplicate(item, seen_map)
         if dup is not None:
             if feed.name not in dup.source_feeds:
                 dup.source_feeds.append(feed.name)
             item.source_feeds = list(dup.source_feeds)
             item.status = dup.status
+            self._inherit_duplicate_metadata(item, dup)
             item.reason = f"来自多个榜单（已在「{dup.source_feeds[0]}」处理）"
             record.exists_count += 1
             return
@@ -592,13 +629,14 @@ class RankingSyncService:
             record.filtered_count += 1
             return
 
-        # 5. 识别后拿到了 TMDB/IMDb ID，再次做跨榜单去重（继承原条目的真实状态）
+        # 5. 识别后拿到了 TMDB/IMDb ID，再次做跨榜单去重（继承原条目的真实状态与元数据）
         dup2 = self._find_duplicate(item, seen_map)
         if dup2 is not None:
             if feed.name not in dup2.source_feeds:
                 dup2.source_feeds.append(feed.name)
             item.source_feeds = list(dup2.source_feeds)
             item.status = dup2.status
+            self._inherit_duplicate_metadata(item, dup2)
             item.reason = f"来自多个榜单（已在「{dup2.source_feeds[0]}」处理）"
             record.exists_count += 1
             return
@@ -646,6 +684,16 @@ class RankingSyncService:
                 prev_sub_keys.update(hist_keys)
             if newly_sub_keys is not None:
                 newly_sub_keys.extend(hist_keys)
+            if newly_sub_items is not None:
+                newly_sub_items.append({
+                    "title": item.title,
+                    "year": item.year,
+                    "season": item.season if item.media_type == "tv" else None,
+                    "media_type": item.media_type,
+                    "rating": item.rating,
+                    "poster": item.poster,
+                    "feed_name": feed.name,
+                })
         else:
             item.status = "failed"
             item.reason = msg or "创建订阅失败"
@@ -718,31 +766,227 @@ class RankingSyncService:
                 pass
 
 
-def format_summary_notification(summary: Dict[str, Any]) -> Tuple[str, str]:
-    """按需求文档第 11 节生成单条汇总通知，避免刷屏。"""
-    title = "榜单订阅助手刷新完成"
-    lines: List[str] = []
-    for f in summary.get("feeds") or []:
+def _calc_duration_seconds(started_at: str, finished_at: str) -> Optional[int]:
+    """计算本次刷新的耗时（秒）。"""
+    try:
+        t0 = datetime.strptime(str(started_at or "").strip(), "%Y-%m-%d %H:%M:%S")
+        t1 = datetime.strptime(str(finished_at or "").strip(), "%Y-%m-%d %H:%M:%S")
+        return max(0, int((t1 - t0).total_seconds()))
+    except Exception:
+        return None
+
+
+def _format_subscribed_item_line(index: int, item: Dict[str, Any]) -> str:
+    """格式化单条新增订阅清单行。"""
+    title = str(item.get("title") or "").strip()
+    parts: List[str] = [f"{index}. 《{title}》"]
+    if item.get("media_type") == "tv" and item.get("season"):
+        try:
+            parts.append(f"S{int(item['season']):02d}")
+        except (TypeError, ValueError):
+            pass
+    if item.get("year"):
+        parts.append(f"({item['year']})")
+    head = " ".join(parts)
+    meta: List[str] = []
+    if item.get("rating") is not None:
+        try:
+            rv = float(item["rating"])
+            if rv > 0:
+                meta.append(f"★ {rv:.1f}")
+        except (TypeError, ValueError):
+            pass
+    feed_name = str(item.get("feed_name") or "").strip()
+    if feed_name:
+        meta.append(feed_name)
+    return f"{head} · {' · '.join(meta)}" if meta else head
+
+
+def _pick_notification_poster(newly_items: List[Dict[str, Any]]) -> Optional[str]:
+    """优先挑选首部新增作品的可公网访问 HTTPS 海报，供通知卡片展示。"""
+    for item in newly_items:
+        raw = str(item.get("poster") or "").strip()
+        if raw.startswith(("http://", "https://")):
+            return raw
+    return None
+
+
+def build_notification_payload(summary: Dict[str, Any]) -> Dict[str, Any]:
+    """构建 MoviePilot V3 通用结构化通知、纯文本回退与模板变量。"""
+    title = "🎬 榜单订阅助手 · 刷新完成"
+    feeds = list(summary.get("feeds") or [])
+    feed_count = int(summary.get("feed_count") or len(feeds))
+    sub_count = int(summary.get("subscribed_count") or 0)
+    exists_count = int(summary.get("exists_count") or 0)
+    filtered_count = int(summary.get("filtered_count") or 0)
+    pending_count = int(summary.get("pending_confirm_count") or 0)
+    failed_count = int(summary.get("failed_count") or 0)
+    duration_sec = _calc_duration_seconds(
+        summary.get("started_at", ""), summary.get("finished_at", "")
+    )
+    finished_at = str(summary.get("finished_at") or "").strip()
+    short_time = finished_at[11:19] if len(finished_at) >= 19 else finished_at
+
+    newly_items = [
+        it for it in (summary.get("newly_subscribed_items") or [])
+        if isinstance(it, dict) and str(it.get("title") or "").strip()
+    ]
+    image = _pick_notification_poster(newly_items)
+
+    # 结构化字段（两两并排）
+    fields: List[Dict[str, Any]] = [
+        {"label": "新增订阅", "value": f"{sub_count} 部", "full_width": False},
+        {"label": "已存在 / 跳过", "value": f"{exists_count} 部", "full_width": False},
+        {"label": "刷新榜单", "value": f"{feed_count} 个", "full_width": False},
+        {"label": "失败", "value": f"{failed_count} 部", "full_width": False},
+    ]
+    if pending_count > 0:
+        fields.append({"label": "待确认", "value": f"{pending_count} 部", "full_width": False})
+
+    # 分类汇总各榜单
+    active_lines: List[str] = []
+    error_lines: List[str] = []
+    quiet_names: List[str] = []
+    all_feed_lines: List[str] = []
+
+    for f in feeds:
+        fname = str(f.get("feed_name") or "未命名榜单")
+        f_sub = int(f.get("subscribed_count") or 0)
+        f_ex = int(f.get("exists_count") or 0)
+        f_fail = int(f.get("failed_count") or 0)
+        f_pend = int(f.get("pending_confirm_count") or 0)
         if f.get("error"):
-            lines.append(f"{f['feed_name']}：失败（{f['error']}）")
+            line = f"🔴 {fname}：失败（{f['error']}）"
+            error_lines.append(line)
+            all_feed_lines.append(line)
+        elif f_sub > 0 or f_fail > 0 or f_pend > 0:
+            parts = []
+            if f_sub > 0:
+                parts.append(f"+{f_sub}")
+            if f_ex > 0:
+                parts.append(f"跳过 {f_ex}")
+            if f_fail > 0:
+                parts.append(f"失败 {f_fail}")
+            if f_pend > 0:
+                parts.append(f"待确认 {f_pend}")
+            icon = "🟠" if f_fail > 0 else "🟢"
+            line = f"{icon} {fname}　{' · '.join(parts)}"
+            active_lines.append(line)
+            all_feed_lines.append(line)
         else:
-            extra = (
-                f"，待确认 {f['pending_confirm_count']}"
-                if f.get("pending_confirm_count")
-                else ""
-            )
-            lines.append(
-                f"{f['feed_name']}：新增 {f['subscribed_count']}，已存在/跳过 {f['exists_count']}，失败 {f['failed_count']}{extra}"
-            )
-    lines.append("")
-    lines.append(f"本次新增订阅：{summary.get('subscribed_count', 0)} 部")
-    if summary.get("pending_confirm_count", 0) > 0:
-        lines.append(
-            f"待确认项目：{summary['pending_confirm_count']} 部（请在插件首页手动确认）"
-        )
-    if summary.get("failed_count", 0) > 0:
-        lines.append("失败项目：点击 MoviePilot 插件页面查看")
-    return title, "\n".join(lines)
+            quiet_names.append(fname)
+            all_feed_lines.append(f"⚪ {fname}　无新增（跳过 {f_ex}）")
+
+    detail_lines: List[str] = []
+    detail_lines.extend(active_lines)
+    detail_lines.extend(error_lines)
+    if quiet_names:
+        detail_lines.append(f"⚪ 无新增：{'、'.join(quiet_names)}")
+
+    # 结构化段落（blocks）
+    blocks: List[Dict[str, Any]] = []
+    sub_list_lines: List[str] = []
+    if newly_items:
+        max_show = 12
+        for idx, it in enumerate(newly_items[:max_show], start=1):
+            sub_list_lines.append(_format_subscribed_item_line(idx, it))
+        if len(newly_items) > max_show:
+            sub_list_lines.append(f"… 等共 {len(newly_items)} 部新增订阅")
+        blocks.append({
+            "title": "✨ 本次新增订阅",
+            "text": "\n".join(sub_list_lines),
+            "collapsed": False,
+        })
+
+    if pending_count > 0:
+        blocks.append({
+            "title": "⏳ 待确认条目",
+            "text": f"共 {pending_count} 部待确认，请打开 MoviePilot「榜单订阅助手」手动确认。",
+            "collapsed": False,
+        })
+
+    if failed_count > 0 and not error_lines:
+        blocks.append({
+            "title": "⚠️ 失败提醒",
+            "text": f"共 {failed_count} 项识别或订阅失败，请打开插件页面查看详情。",
+            "collapsed": False,
+        })
+
+    if detail_lines:
+        blocks.append({
+            "title": f"📋 榜单明细（共 {feed_count} 个）",
+            "text": "\n".join(detail_lines),
+            "collapsed": bool(newly_items or len(detail_lines) >= 4),
+        })
+
+    footer_parts = ["榜单订阅助手"]
+    if duration_sec is not None:
+        footer_parts.append(f"耗时 {duration_sec}s")
+    if short_time:
+        footer_parts.append(short_time)
+    footer = " · ".join(footer_parts)
+
+    # 纯文本回退（同时保持易读美观）
+    plain_lines: List[str] = [
+        f"📊 新增 {sub_count} 部 ｜ 跳过 {exists_count} 部 ｜ 失败 {failed_count} 部"
+    ]
+    if sub_list_lines:
+        plain_lines.append("")
+        plain_lines.append("✨ 本次新增订阅")
+        plain_lines.extend(sub_list_lines)
+    if detail_lines:
+        plain_lines.append("")
+        plain_lines.append(f"📋 榜单明细（共 {feed_count} 个）")
+        plain_lines.extend(detail_lines)
+    if pending_count > 0:
+        plain_lines.append("")
+        plain_lines.append(f"⏳ 待确认项目：{pending_count} 部（请在插件首页手动确认）")
+    if failed_count > 0:
+        plain_lines.append("⚠️ 失败项目：点击 MoviePilot 插件页面查看")
+    plain_lines.append("")
+    plain_lines.append(f"⏱ {footer}")
+    text = "\n".join(plain_lines)
+
+    # 供 MoviePilot V3 官方插件通知模板使用的纯 JSON 顶层变量（规避保留名与下划线前缀）
+    template_vars: Dict[str, Any] = {
+        "feed_count": feed_count,
+        "subscribed_count": sub_count,
+        "exists_count": exists_count,
+        "filtered_count": filtered_count,
+        "pending_confirm_count": pending_count,
+        "failed_count": failed_count,
+        "duration_seconds": duration_sec if duration_sec is not None else 0,
+        "finished_at": finished_at,
+        "subscribed_titles": [str(it.get("title") or "") for it in newly_items],
+        "subscribed_items": [
+            {
+                "title": str(it.get("title") or ""),
+                "year": str(it.get("year") or ""),
+                "season": it.get("season"),
+                "media_type": str(it.get("media_type") or ""),
+                "rating": it.get("rating"),
+                "feed_name": str(it.get("feed_name") or ""),
+            }
+            for it in newly_items[:20]
+        ],
+        "feed_lines": all_feed_lines,
+    }
+
+    return {
+        "title": title,
+        "text": text,
+        "image": image,
+        "fields": fields,
+        "blocks": blocks,
+        "footer": footer,
+        "template_vars": template_vars,
+    }
+
+
+def format_summary_notification(summary: Dict[str, Any]) -> Tuple[str, str]:
+    """兼容接口：返回 (标题, 纯文本正文)。"""
+    payload = build_notification_payload(summary)
+    return payload["title"], payload["text"]
 
 
 def append_history(

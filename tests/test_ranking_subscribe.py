@@ -76,6 +76,7 @@ from rankingsubscribe.service import (  # noqa: E402
     RankingSyncService,
     append_history,
     build_effective_feeds,
+    build_notification_payload,
     format_summary_notification,
 )
 from rankingsubscribe.ui import build_form, get_default_config  # noqa: E402
@@ -393,8 +394,8 @@ class TestRankingSubscribe(unittest.TestCase):
             ],
         }
         ntitle, ntext = format_summary_notification(fake_summary)
-        self.assertEqual(ntitle, "榜单订阅助手刷新完成")
-        self.assertIn("本次新增订阅：3 部", ntext)
+        self.assertIn("榜单订阅助手", ntitle)
+        self.assertIn("新增 3 部", ntext)
         self.assertIn("失败项目", ntext)
 
         cfg_defaults = get_default_config()
@@ -584,6 +585,101 @@ class TestRankingSubscribe(unittest.TestCase):
         s3 = svc3.run_feeds([feed], previously_subscribed_keys=saved_keys)
         self.assertEqual(len(bridge.created), 2)
         self.assertEqual(s3["feeds"][0]["items"][0]["status"], "subscribed")
+
+    def test_11_duplicate_inherits_poster_and_rich_notification(self):
+        class PosterBridge(FakeMediaBridge):
+            def recognize(self, item):
+                if "龙餐馆" in item.title:
+                    return {
+                        "tmdb_id": "900101",
+                        "title": "欢迎来龙餐馆",
+                        "year": "2026",
+                        "media_type": "movie",
+                        "poster": "https://image.tmdb.org/t/p/w500/dragon.jpg",
+                        "mp_detail_path": "/media?mediaid=tmdb:900101&type=电影",
+                        "confident": True,
+                    }
+                return {
+                    "tmdb_id": "900202",
+                    "title": item.title,
+                    "year": "2026",
+                    "media_type": "movie",
+                    "poster": "https://image.tmdb.org/t/p/w500/new_movie.jpg",
+                    "mp_detail_path": "/media?mediaid=tmdb:900202&type=电影",
+                    "confident": True,
+                }
+
+            def media_library_exists(self, recognized):
+                return recognized.get("tmdb_id") == "900101"
+
+            def subscribe_exists(self, recognized, item):
+                return False
+
+        rss_tmdb = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>华语热门电影</title>
+<item><title>欢迎来龙餐馆 (2026)</title><link>https://www.themoviedb.org/movie/900101</link><guid>tmdb-movie-900101</guid><description>TMDB 8.7</description></item>
+<item><title>新上映大片 (2026)</title><link>https://www.themoviedb.org/movie/900202</link><guid>tmdb-movie-900202</guid><description>TMDB 8.1</description></item>
+</channel></rss>"""
+        rss_douban = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>豆瓣国产热门电影</title>
+<item><title>欢迎来龙餐馆 (2026)</title><link>https://movie.douban.com/subject/36999999/</link><guid>douban-36999999</guid><description>豆瓣 8.7</description></item>
+</channel></rss>"""
+
+        f_tmdb = FeedConfig(
+            id="tmdb_cn",
+            name="华语热门电影",
+            section="movie",
+            source="tmdb",
+            media_type="movie",
+            url="https://demo.workers.dev/movie?origin=CN&limit=5",
+            enabled=True,
+            subscribe=True,
+        )
+        f_douban = FeedConfig(
+            id="db_cn",
+            name="豆瓣国产热门电影",
+            section="movie",
+            source="douban",
+            media_type="movie",
+            url="https://demo.workers.dev/douban/movie/cn?limit=5",
+            enabled=True,
+            subscribe=True,
+        )
+
+        def fake_get(url, timeout=15):
+            if "douban/movie" in url:
+                return FakeResponse(200, rss_douban)
+            if "rexxar" in url:
+                return FakeResponse(403, "")
+            return FakeResponse(200, rss_tmdb)
+
+        svc = RankingSyncService(
+            config={"worker_base_url": "https://demo.workers.dev", "auto_subscribe": True},
+            bridge=PosterBridge(),
+            http_get=fake_get,
+            http_request=lambda *a, **kw: FakeResponse(200, json_data={}),
+        )
+        summary = svc.run_feeds([f_tmdb, f_douban])
+
+        # 1. 豆瓣「多榜」条目必须继承 TMDB 条目的海报、tmdb_id 与详情链接
+        douban_item = summary["feeds"][1]["items"][0]
+        self.assertEqual(douban_item["title"], "欢迎来龙餐馆")
+        self.assertEqual(douban_item["status"], "exists")
+        self.assertEqual(douban_item["poster"], "https://image.tmdb.org/t/p/w500/dragon.jpg")
+        self.assertEqual(douban_item["tmdb_id"], "900101")
+        self.assertIn("tmdb:900101", douban_item["mp_detail_path"])
+        self.assertGreaterEqual(len(douban_item["source_feeds"]), 2)
+
+        # 2. 富通知载荷：只把真正本次新增的《新上映大片》列入新增清单，并带上其海报与结构化块
+        payload = build_notification_payload(summary)
+        self.assertEqual(payload["image"], "https://image.tmdb.org/t/p/w500/new_movie.jpg")
+        self.assertEqual(payload["template_vars"]["subscribed_count"], 1)
+        self.assertEqual(payload["template_vars"]["subscribed_titles"], ["新上映大片"])
+        self.assertIn("《新上映大片》", payload["text"])
+        self.assertNotIn("《欢迎来龙餐馆》", payload["text"])
+        block_titles = [b["title"] for b in payload["blocks"]]
+        self.assertTrue(any("本次新增订阅" in t for t in block_titles))
+        self.assertTrue(any("榜单明细" in t for t in block_titles))
 
 
 if __name__ == "__main__":

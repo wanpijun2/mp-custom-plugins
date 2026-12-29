@@ -22,6 +22,20 @@ except Exception:  # pragma: no cover
 from app.chain.media import MediaChain
 from app.chain.subscribe import SubscribeChain
 from app.schemas.types import MediaSource, MediaType, MessageType
+try:
+    from app.schemas.message import (
+        NotificationBlock,
+        NotificationContent,
+        NotificationField,
+        PluginNotificationSample,
+        PluginNotificationType,
+    )
+except Exception:  # pragma: no cover
+    NotificationBlock = None  # type: ignore[assignment]
+    NotificationContent = None  # type: ignore[assignment]
+    NotificationField = None  # type: ignore[assignment]
+    PluginNotificationSample = None  # type: ignore[assignment]
+    PluginNotificationType = None  # type: ignore[assignment]
 from app.sdk.config import settings
 from app.sdk.logging import logger
 from app.sdk.media import MetaInfo
@@ -42,6 +56,7 @@ from .service import (
     RankingSyncService,
     append_history,
     build_effective_feeds,
+    build_notification_payload,
     format_summary_notification,
     subscribe_history_keys,
 )
@@ -289,7 +304,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe_icon.png"
-    plugin_version = "3.5.4"
+    plugin_version = "3.5.5"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -352,6 +367,92 @@ class RankingSubscribe(_PluginBase):
                 "permission": "discovery",
                 "order": 25,
             }
+        ]
+
+    @staticmethod
+    def _build_rich_content(payload: Dict[str, Any]) -> Any:
+        """将通知字典转换为 MoviePilot V3 原生 NotificationContent 对象。"""
+        if not (NotificationContent and NotificationBlock and NotificationField):
+            return None
+        try:
+            fields = [
+                NotificationField(
+                    label=str(f["label"]),
+                    value=str(f["value"]),
+                    full_width=bool(f.get("full_width", False)),
+                )
+                for f in (payload.get("fields") or [])
+            ]
+            blocks = [
+                NotificationBlock(
+                    title=b.get("title"),
+                    text=b.get("text"),
+                    collapsed=bool(b.get("collapsed", False)),
+                )
+                for b in (payload.get("blocks") or [])
+            ]
+            return NotificationContent(
+                title=payload.get("title"),
+                fields=fields,
+                blocks=blocks,
+                footer=payload.get("footer"),
+            )
+        except Exception:
+            return None
+
+    def get_notification_types(self) -> Optional[List[Any]]:
+        """声明插件通知类型，接入 MoviePilot V3 官方「通知模板」设置与预览。"""
+        if not (PluginNotificationType and PluginNotificationSample):
+            return None
+        sample_summary = {
+            "started_at": "2026-12-29 08:00:00",
+            "finished_at": "2026-12-29 08:00:28",
+            "feed_count": 3,
+            "subscribed_count": 2,
+            "exists_count": 28,
+            "filtered_count": 0,
+            "pending_confirm_count": 0,
+            "failed_count": 0,
+            "newly_subscribed_items": [
+                {
+                    "title": "沙丘2",
+                    "year": "2024",
+                    "season": None,
+                    "media_type": "movie",
+                    "rating": 8.3,
+                    "poster": None,
+                    "feed_name": "外语热门电影",
+                },
+                {
+                    "title": "新生",
+                    "year": "2026",
+                    "season": 1,
+                    "media_type": "tv",
+                    "rating": 7.8,
+                    "poster": None,
+                    "feed_name": "热门剧集",
+                },
+            ],
+            "feeds": [
+                {"feed_name": "外语热门电影", "subscribed_count": 1, "exists_count": 9, "failed_count": 0, "pending_confirm_count": 0},
+                {"feed_name": "热门剧集", "subscribed_count": 1, "exists_count": 9, "failed_count": 0, "pending_confirm_count": 0},
+                {"feed_name": "国产剧", "subscribed_count": 0, "exists_count": 10, "failed_count": 0, "pending_confirm_count": 0},
+            ],
+        }
+        sample_payload = build_notification_payload(sample_summary)
+        sample_content = self._build_rich_content(sample_payload)
+        return [
+            PluginNotificationType(
+                type="refresh_summary",
+                name="榜单刷新汇总",
+                description="定时或手动全部刷新完成后发送一次汇总通知（含新增订阅清单与各榜明细）。",
+                sample=PluginNotificationSample(
+                    title=sample_payload["title"],
+                    text=sample_payload["text"],
+                    content=sample_content,
+                    variables=sample_payload["template_vars"],
+                ),
+            )
         ]
 
     @staticmethod
@@ -573,12 +674,26 @@ class RankingSubscribe(_PluginBase):
             self.save_data(self._DATA_KEY_HISTORY, append_history(history, summary))
 
             if send_notify and self._notify:
-                n_title, n_text = format_summary_notification(summary)
-                self.post_message(
-                    mtype=MessageType.Subscribe,
-                    title=n_title,
-                    text=n_text,
-                )
+                payload = build_notification_payload(summary)
+                rich_content = self._build_rich_content(payload)
+                try:
+                    self.post_message(
+                        mtype=MessageType.Subscribe,
+                        title=payload["title"],
+                        text=payload["text"],
+                        image=payload.get("image"),
+                        rich_content=rich_content,
+                        notice_type="refresh_summary",
+                        template_vars=payload["template_vars"],
+                    )
+                except TypeError:
+                    # 兼容不支持 V3 rich_content / notice_type 的旧版宿主
+                    self.post_message(
+                        mtype=MessageType.Subscribe,
+                        title=payload["title"],
+                        text=payload["text"],
+                        image=payload.get("image"),
+                    )
             return {"success": True, "summary": summary}
         except Exception as exc:
             err = sanitize_log_text(str(exc))
