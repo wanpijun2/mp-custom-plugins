@@ -973,6 +973,81 @@ class TestRankingSubscribe(unittest.TestCase):
         self.assertEqual(len(pruned), 3)
         self.assertIn("4", pruned)
 
+    def test_13_mix_feed_parsing_and_douban_poster_fallback(self):
+        rss_mix = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>混合 · 全球热门电影</title>
+<item>
+  <title>双源电影</title>
+  <link>https://movie.douban.com/subject/3900001/</link>
+  <year>2026</year><type>movie</type>
+  <guid isPermaLink="false">douban-3900001</guid>
+  <pubDate>Fri, 10 Apr 2026 00:00:00 GMT</pubDate>
+  <description><![CDATA[<img src="https://image.tmdb.org/t/p/w500/mix1.jpg" width="300"><br>TMDB 7.8（123 票） · 豆瓣 8.1（4567 票）<br>2026-04-10 · 精彩简介]]></description>
+</item>
+<item>
+  <title>纯豆瓣无图电影</title>
+  <link>https://movie.douban.com/subject/3900002/</link>
+  <year>2026</year><type>movie</type>
+  <guid isPermaLink="false">douban-3900002</guid>
+  <pubDate>Sat, 18 Apr 2026 00:00:00 GMT</pubDate>
+  <description><![CDATA[豆瓣 7.4（890 票）<br>中国大陆 / 剧情]]></description>
+</item>
+</channel></rss>"""
+
+        mix_feed = FeedConfig(
+            id="mix_movie_global",
+            name="TMDB + 豆瓣全球热门电影",
+            section="movie",
+            source="mix",
+            media_type="movie",
+            url="https://demo.workers.dev/mix/movie?limit=10",
+            enabled=True,
+            subscribe=True,
+        )
+
+        # 1. 解析验证：双源评分、中文票数、日期与 RFC2822 pubDate 规范化
+        items, err = parse_rss_xml(rss_mix, mix_feed)
+        self.assertEqual(err, "")
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0].tmdb_rating, 7.8)
+        self.assertEqual(items[0].douban_rating, 8.1)
+        self.assertEqual(items[0].rating_count, 4567)
+        self.assertEqual(items[0].air_date, "2026-04-10")
+        self.assertEqual(items[1].douban_rating, 7.4)
+        self.assertEqual(items[1].rating_count, 890)
+        self.assertEqual(items[1].air_date, "2026-04-18")
+
+        # 2. 混合榜里纯豆瓣无封面条目自动触发豆瓣 rexxar 补图兜底
+        class NoPosterBridge(FakeMediaBridge):
+            def recognize(self, item):
+                return {
+                    "douban_id": item.douban_id,
+                    "title": item.title,
+                    "year": item.year,
+                    "media_type": "movie",
+                    "poster": "",
+                    "confident": True,
+                }
+
+        def fake_get(url, timeout=15):
+            if "rexxar/api/v2/subject/3900002" in url:
+                return FakeResponse(200, '{"cover":{"url":"https://img9.doubanio.com/view/photo/s_ratio_poster/p3900002.jpg"}}')
+            return FakeResponse(200, rss_mix)
+
+        svc = RankingSyncService(
+            config={"worker_base_url": "https://demo.workers.dev", "auto_subscribe": False},
+            bridge=NoPosterBridge(),
+            http_get=fake_get,
+            http_request=lambda *a, **kw: FakeResponse(200, json_data={}),
+        )
+        summary = svc.run_feeds([mix_feed])
+        res_items = summary["feeds"][0]["items"]
+        self.assertEqual(res_items[0]["poster"], "https://image.tmdb.org/t/p/w500/mix1.jpg")
+        self.assertEqual(
+            res_items[1]["poster"],
+            "https://img9.doubanio.com/view/photo/s_ratio_poster/p3900002.jpg",
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

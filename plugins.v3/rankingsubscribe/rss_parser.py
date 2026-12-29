@@ -3,6 +3,7 @@
 支持 TMDB Worker、豆瓣 RSS Worker 及任意标准 RSS 2.0 / Atom 源。
 """
 
+from email.utils import parsedate_to_datetime
 import html
 import re
 import time
@@ -153,7 +154,7 @@ def _parse_description_fields(
     elif result["douban_rating"] is not None:
         result["rating"] = result["douban_rating"]
 
-    # 评分人数
+    # 评分人数（兼容“评分人数：123”以及 Worker 混合/双源格式“TMDB 7.8（123 票） · 豆瓣 8.1（4567 票）”）
     m_votes = re.search(
         r"(?:评分人数|评价人数|人数|votes?)[：:\s]*([0-9,]+)", plain, re.I
     )
@@ -162,9 +163,19 @@ def _parse_description_fields(
             result["rating_count"] = int(m_votes.group(1).replace(",", ""))
         except ValueError:
             pass
+    else:
+        ticket_votes = [
+            int(v.replace(",", ""))
+            for v in re.findall(r"[（(]\s*([0-9,]+)\s*票\s*[）)]", plain)
+            if v.replace(",", "").isdigit()
+        ]
+        if ticket_votes:
+            result["rating_count"] = max(ticket_votes)
 
-    # 发布 / 首播日期
+    # 发布 / 首播日期（兼容“上映：2026-04-10”与 Worker 的“2026-04-10 · 简介”）
     m_date = re.search(r"(?:发布|首播|上映|日期)[：:\s]*(\d{4}-\d{2}-\d{2})", plain)
+    if not m_date:
+        m_date = re.search(r"(?:^|\s)((?:19|20)\d{2}-\d{2}-\d{2})(?=\s*[·•]|$)", plain)
     if m_date:
         result["air_date"] = m_date.group(1)
 
@@ -182,6 +193,23 @@ def _parse_description_fields(
         result["overview"] = plain[:240]
 
     return result
+
+
+def _parse_pub_date_iso(pub_date: str) -> str:
+    """将 RSS pubDate（ISO 或 RFC 2822）规范化为 YYYY-MM-DD，避免截取无效前缀。"""
+    raw = str(pub_date or "").strip()
+    if not raw:
+        return ""
+    m_iso = re.match(r"^((?:19|20)\d{2}-\d{2}-\d{2})", raw)
+    if m_iso:
+        return m_iso.group(1)
+    try:
+        dt = parsedate_to_datetime(raw)
+        if dt is not None:
+            return dt.strftime("%Y-%m-%d")
+    except Exception:
+        pass
+    return ""
 
 
 def parse_rss_xml(xml_text: str, feed: FeedConfig) -> Tuple[List[RankingItem], str]:
@@ -294,7 +322,7 @@ def parse_rss_xml(xml_text: str, feed: FeedConfig) -> Tuple[List[RankingItem], s
             douban_rating=desc_info["douban_rating"]
             if desc_info["douban_rating"] is not None
             else (rating if feed.source == "douban" else None),
-            air_date=desc_info["air_date"] or pub_date[:10],
+            air_date=desc_info["air_date"] or _parse_pub_date_iso(pub_date),
             tmdb_id=tmdb_id,
             imdb_id=imdb_id,
             douban_id=douban_id,

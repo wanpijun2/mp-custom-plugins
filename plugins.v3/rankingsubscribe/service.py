@@ -541,8 +541,8 @@ class RankingSyncService:
                     )
                     record.items.append(item.to_dict())
 
-                # 仅对识别后仍缺封面的豆瓣条目做少量兜底补图，不再在识别前串行阻塞
-                if feed.source == "douban":
+                # 仅对识别后仍缺封面的豆瓣/混合榜条目做少量兜底补图，不再在识别前串行阻塞
+                if feed.source in ("douban", "mix"):
                     missing_poster = [
                         it for it in raw_items if not it.poster and str(it.douban_id or "").strip()
                     ]
