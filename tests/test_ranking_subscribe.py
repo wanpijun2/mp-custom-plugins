@@ -67,7 +67,12 @@ if "app" not in sys.modules:
 
     sys.modules["app.sdk.plugin"]._PluginBase = _DummyPluginBase
 
-from rankingsubscribe import RankingSubscribe  # noqa: E402
+from rankingsubscribe import (  # noqa: E402
+    RankingSubscribe,
+    _MoviePilotV3Bridge,
+    _candidate_season_episode_group_ids,
+    _has_season_episodes,
+)
 from rankingsubscribe.bangumi_client import BangumiClient  # noqa: E402
 from rankingsubscribe.models import (  # noqa: E402
     FeedConfig,
@@ -1117,6 +1122,206 @@ class TestRankingSubscribe(unittest.TestCase):
         saved_ids = [f["feed_id"] for f in saved["feeds"]]
         self.assertEqual(saved_ids, ["tmdb_movie_chinese"])
         self.assertNotIn("tmdb_movie_global", saved_ids)
+
+    def test_15_tmdb_episode_group_fallback_and_dedup(self):
+        import rankingsubscribe as rs_mod
+
+        # 1. 辅助函数单测：季集判断与 type=6 剧集组筛选排序
+        mi_std = types.SimpleNamespace(
+            seasons={1: list(range(1, 73))},
+            episode_groups=[
+                {"id": "eg_arc", "name": "Story Arcs", "type": 7, "group_count": 6, "episode_count": 72},
+                {"id": "eg_small", "name": "Mini Split", "type": 6, "group_count": 2, "episode_count": 48},
+                {"id": "eg_seasons", "name": "Seasons", "type": 6, "group_count": 3, "episode_count": 72},
+            ],
+        )
+        self.assertTrue(_has_season_episodes(mi_std, 1))
+        self.assertFalse(_has_season_episodes(mi_std, 3))
+        self.assertEqual(
+            _candidate_season_episode_group_ids(mi_std, target_season=3),
+            ["eg_seasons", "eg_small"],
+        )
+
+        # 2. 端到端桥接层测试：还原《药屋少女的呢喃 第三季》已用剧集组订阅 + 《冰之城墙 第二季》自动剧集组新建
+        existing_subs = {
+            ("themoviedb", "220542", 3, "6782169d78cfcd77ed4e89be"),
+        }
+        added_calls = []
+        eg_lookup_calls = []
+
+        class _FakeMediaChain:
+            def recognize_by_meta(
+                self,
+                metainfo=None,
+                mtype=None,
+                media_source=None,
+                media_id=None,
+                episode_group=None,
+            ):
+                title = getattr(metainfo, "title", "")
+                if media_source == rs_mod.MediaSource.Bangumi and media_id == "5001":
+                    return types.SimpleNamespace(
+                        type=rs_mod.MediaType.TV,
+                        bangumi_id="5001",
+                        tmdb_id=None,
+                        title="药屋少女的呢喃 第三季",
+                        year="2026",
+                        seasons={},
+                        episode_groups=[],
+                    )
+                if media_source == rs_mod.MediaSource.Bangumi and media_id == "5002":
+                    return types.SimpleNamespace(
+                        type=rs_mod.MediaType.TV,
+                        bangumi_id="5002",
+                        tmdb_id=None,
+                        title="冰之城墙 第二季",
+                        year="2026",
+                        seasons={},
+                        episode_groups=[],
+                    )
+                # TMDB 反查 & 剧集组重识别
+                if media_source == rs_mod.MediaSource.TMDB:
+                    if media_id == "220542" or "药屋" in title:
+                        if episode_group == "6782169d78cfcd77ed4e89be":
+                            eg_lookup_calls.append(("220542", episode_group))
+                            return types.SimpleNamespace(
+                                type=rs_mod.MediaType.TV,
+                                tmdb_id="220542",
+                                title="药屋少女的呢喃",
+                                year="2023",
+                                seasons={1: list(range(1, 25)), 2: list(range(1, 25)), 3: list(range(1, 25))},
+                                episode_group=episode_group,
+                                episode_groups=[],
+                            )
+                        return types.SimpleNamespace(
+                            type=rs_mod.MediaType.TV,
+                            tmdb_id="220542",
+                            title="药屋少女的呢喃",
+                            year="2023",
+                            seasons={1: list(range(1, 73))},
+                            episode_group=None,
+                            episode_groups=[
+                                {"id": "6782169d78cfcd77ed4e89be", "name": "Seasons", "type": 6, "group_count": 3, "episode_count": 72}
+                            ],
+                        )
+                    if media_id == "283428" or "冰之城墙" in title:
+                        if episode_group == "6abff07397b158fd446873f3":
+                            eg_lookup_calls.append(("283428", episode_group))
+                            return types.SimpleNamespace(
+                                type=rs_mod.MediaType.TV,
+                                tmdb_id="283428",
+                                title="冰之城墙",
+                                year="2026",
+                                seasons={1: list(range(1, 15)), 2: list(range(1, 14))},
+                                episode_group=episode_group,
+                                episode_groups=[],
+                            )
+                        return types.SimpleNamespace(
+                            type=rs_mod.MediaType.TV,
+                            tmdb_id="283428",
+                            title="冰之城墙",
+                            year="2026",
+                            seasons={1: list(range(1, 28))},
+                            episode_group=None,
+                            episode_groups=[
+                                {"id": "6abff07397b158fd446873f3", "name": "Seasons", "type": 6, "group_count": 2, "episode_count": 27}
+                            ],
+                        )
+                    if media_id == "999001" or "正常番" in title:
+                        return types.SimpleNamespace(
+                            type=rs_mod.MediaType.TV,
+                            tmdb_id="999001",
+                            title="正常番",
+                            year="2026",
+                            seasons={1: list(range(1, 13)), 2: list(range(1, 13))},
+                            episode_group=None,
+                            episode_groups=[
+                                {"id": "unused_eg", "name": "Seasons", "type": 6, "group_count": 2, "episode_count": 24}
+                            ],
+                        )
+                return None
+
+            def media_exists(self, mediainfo=None):
+                return None
+
+        class _FakeSubscribeChain:
+            @classmethod
+            def exists(cls, mediainfo=None, meta=None):
+                if not mediainfo:
+                    return False
+                tid = getattr(mediainfo, "tmdb_id", None)
+                src = "themoviedb" if tid else ("bangumi" if getattr(mediainfo, "bangumi_id", None) else "")
+                mid = str(tid or getattr(mediainfo, "bangumi_id", "") or "")
+                s_num = getattr(meta, "begin_season", None)
+                eg = getattr(mediainfo, "episode_group", None)
+                return (src, mid, s_num, eg) in existing_subs
+
+            def add(self, **kwargs):
+                added_calls.append(kwargs)
+                if kwargs.get("media_id") == "283428" and kwargs.get("season") == 2:
+                    if kwargs.get("episode_group") != "6abff07397b158fd446873f3":
+                        return None, "未获取到第 2 季的总集数"
+                return 888, "新增订阅成功"
+
+        old_mc = rs_mod.MediaChain
+        old_sc = rs_mod.SubscribeChain
+        try:
+            rs_mod.MediaChain = _FakeMediaChain
+            rs_mod.SubscribeChain = _FakeSubscribeChain
+            bridge = _MoviePilotV3Bridge(username="榜单订阅助手")
+
+            # 2a) 药屋少女的呢喃 第三季 -> 自动匹配剧集组 -> subscribe_exists 命中已有订阅 #143，不再重复建订阅
+            yaowu = RankingItem(
+                title="药屋少女的呢喃 第三季",
+                year="2026",
+                media_type="tv",
+                season=3,
+                source="bangumi",
+                bangumi_id="5001",
+            )
+            rec_yw = bridge.recognize(yaowu)
+            self.assertIsNotNone(rec_yw)
+            self.assertEqual(rec_yw["tmdb_id"], "220542")
+            self.assertEqual(rec_yw["episode_group"], "6782169d78cfcd77ed4e89be")
+            self.assertTrue(bridge.subscribe_exists(rec_yw, yaowu))
+
+            # 2b) 冰之城墙 第二季 -> 自动匹配剧集组 -> subscribe_exists 为 False -> add_subscribe 透传 episode_group 成功建订阅
+            ice = RankingItem(
+                title="冰之城墙 第二季",
+                year="2026",
+                media_type="tv",
+                season=2,
+                source="bangumi",
+                bangumi_id="5002",
+            )
+            rec_ice = bridge.recognize(ice)
+            self.assertIsNotNone(rec_ice)
+            self.assertEqual(rec_ice["tmdb_id"], "283428")
+            self.assertEqual(rec_ice["episode_group"], "6abff07397b158fd446873f3")
+            self.assertFalse(bridge.subscribe_exists(rec_ice, ice))
+            ok, msg = bridge.add_subscribe(rec_ice, ice)
+            self.assertTrue(ok, msg)
+            self.assertEqual(len(added_calls), 1)
+            self.assertEqual(added_calls[0]["episode_group"], "6abff07397b158fd446873f3")
+            self.assertEqual(added_calls[0]["season"], 2)
+            self.assertEqual(added_calls[0]["username"], "榜单订阅助手")
+
+            # 2c) 标准季表已有第 2 季的正常番剧：不触发剧集组重识别，episode_group 保持空串
+            normal_tv = RankingItem(
+                title="正常番 第二季",
+                year="2026",
+                media_type="tv",
+                season=2,
+                source="tmdb",
+                tmdb_id="999001",
+            )
+            rec_norm = bridge.recognize(normal_tv)
+            self.assertIsNotNone(rec_norm)
+            self.assertEqual(rec_norm["episode_group"], "")
+            self.assertEqual(len(eg_lookup_calls), 2)
+        finally:
+            rs_mod.MediaChain = old_mc
+            rs_mod.SubscribeChain = old_sc
 
 
 if __name__ == "__main__":

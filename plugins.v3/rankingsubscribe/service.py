@@ -731,6 +731,8 @@ class RankingSyncService:
             item.year = dup.year
         if item.media_type == "tv" and not item.season and dup.season:
             item.season = dup.season
+        if item.media_type == "tv" and not item.episode_group and dup.episode_group:
+            item.episode_group = dup.episode_group
         if item.tmdb_rating is None and dup.tmdb_rating is not None:
             item.tmdb_rating = dup.tmdb_rating
         if item.rating is None and dup.rating is not None:
@@ -832,7 +834,7 @@ class RankingSyncService:
                 "feed_id": feed.id,
                 "feed_name": feed.name,
                 "item": item.to_dict(),
-                "candidate": {k: v for k, v in recognized.items() if k != "_raw_mediainfo"},
+                "candidate": {k: v for k, v in recognized.items() if not str(k).startswith("_")},
             }
             return
 
@@ -1008,6 +1010,8 @@ class RankingSyncService:
 
         if item.media_type == "tv" and not item.season and rec.get("season"):
             item.season = int(rec["season"])
+        if item.media_type == "tv" and rec.get("episode_group"):
+            item.episode_group = str(rec["episode_group"])
 
         # 补全评分与人数（不覆盖豆瓣/Bangumi 自身评分，单独写入 tmdb_rating）
         if rec.get("vote_average") is not None:

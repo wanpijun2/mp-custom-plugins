@@ -77,6 +77,70 @@ def _strip_season_title(title: str) -> str:
     return cleaned or raw
 
 
+def _has_season_episodes(mediainfo: Any, season: Optional[int]) -> bool:
+    """检查 MediaInfo.seasons 中目标季是否包含有效集数（兼容 int / str 键）。"""
+    if not mediainfo or not season:
+        return False
+    seasons = getattr(mediainfo, "seasons", None)
+    if not isinstance(seasons, dict) or not seasons:
+        return False
+    target = int(season)
+    eps = seasons.get(target)
+    if eps is None:
+        eps = seasons.get(str(target))
+    if isinstance(eps, (list, tuple, set)):
+        return len(eps) > 0
+    return bool(eps)
+
+
+def _candidate_season_episode_group_ids(
+    mediainfo: Any, target_season: int, max_candidates: int = 3
+) -> List[str]:
+    """
+    从 TMDB MediaInfo.episode_groups 中筛选 type == 6（Seasons 剧集组）候选 ID。
+    优先尝试分组数量覆盖目标季（group_count >= target_season）及名称含 Season/季 的组。
+    """
+    raw_groups = getattr(mediainfo, "episode_groups", None)
+    if not isinstance(raw_groups, list) or not raw_groups:
+        return []
+    candidates: List[Tuple[Tuple[int, int, int, int], str]] = []
+    seen: set = set()
+    for idx, grp in enumerate(raw_groups):
+        if isinstance(grp, dict):
+            g_id = str(grp.get("id") or "").strip()
+            g_type = grp.get("type")
+            g_name = str(grp.get("name") or "")
+            g_count = grp.get("group_count")
+            ep_count = grp.get("episode_count")
+        else:
+            g_id = str(getattr(grp, "id", "") or "").strip()
+            g_type = getattr(grp, "type", None)
+            g_name = str(getattr(grp, "name", "") or "")
+            g_count = getattr(grp, "group_count", None)
+            ep_count = getattr(grp, "episode_count", None)
+        if not g_id or g_id in seen:
+            continue
+        try:
+            if int(g_type) != 6:
+                continue
+        except (TypeError, ValueError):
+            continue
+        seen.add(g_id)
+        try:
+            gc_val = int(g_count) if g_count is not None else 0
+        except (TypeError, ValueError):
+            gc_val = 0
+        try:
+            ep_val = int(ep_count) if ep_count is not None else 0
+        except (TypeError, ValueError):
+            ep_val = 0
+        covers_season = 0 if (gc_val >= int(target_season)) else (1 if gc_val == 0 else 2)
+        name_hint = 0 if ("season" in g_name.lower() or "季" in g_name) else 1
+        candidates.append(((covers_season, name_hint, -ep_val, idx), g_id))
+    candidates.sort(key=lambda pair: pair[0])
+    return [gid for _, gid in candidates[: max(1, max_candidates)]]
+
+
 def _resolve_federation_assets_path() -> str:
     """读取构建生成的 dist/federation.json，返回带内容哈希的联邦资源目录以彻底避免浏览器/宿主旧缓存。"""
     plugin_dir = Path(__file__).resolve().parent
@@ -154,9 +218,10 @@ class _MoviePilotV3Bridge:
         tmdb_id = getattr(mediainfo, "tmdb_id", None)
         douban_id = getattr(mediainfo, "douban_id", None)
         bangumi_id = getattr(mediainfo, "bangumi_id", None)
+        tmdb_mediainfo = mediainfo if tmdb_id else None
 
-        # 豆瓣 / Bangumi 条目（尤其是多季剧集）通常不含 tmdb_id，导致详情页没有“季/集数”列表；
-        # 仿照 DoubanCenter 做法，用去季号后的干净标题反查一次 TMDB ID 以获得完整季集视图。
+        # 豆瓣 / Bangumi 条目（尤其是多季剧集）通常不含 tmdb_id，导致详情页没有“季/集数”列表，
+        # 也无法读取 TMDB 剧集组与精准核对 TMDB 订阅；用去季号后的干净标题反查一次 TMDB。
         if not tmdb_id:
             clean_title = _strip_season_title(getattr(mediainfo, "title", None) or item.title)
             try:
@@ -171,12 +236,94 @@ class _MoviePilotV3Bridge:
                 )
                 if tmdb_info and getattr(tmdb_info, "tmdb_id", None):
                     tmdb_id = getattr(tmdb_info, "tmdb_id")
+                    tmdb_mediainfo = tmdb_info
             except Exception as exc:
                 logger.debug(f"[榜单订阅助手] 反查 TMDB ID 失败（{clean_title}）：{sanitize_log_text(str(exc))}")
 
+        season = item.season
+        if rec_type == "tv" and not season:
+            seasons = getattr(tmdb_mediainfo or mediainfo, "seasons", None)
+            if isinstance(seasons, dict) and seasons:
+                valid_s = [int(k) for k in seasons.keys() if str(k).isdigit() and int(k) > 0]
+                season = max(valid_s) if valid_s else 1
+            else:
+                season = 1
+
+        # 剧集组（TMDB Episode Group type=6）回退：
+        # 针对《药屋少女的呢喃》《冰之城墙》等在 TMDB 标准季表把多季合并进 S1 的长篇番剧，
+        # 当目标季在标准季表无集数时，自动尝试匹配的 type=6 剧集组重新识别，确保查重与建订阅使用完整身份。
+        episode_group = ""
+        if rec_type == "tv" and tmdb_id and season and tmdb_mediainfo is not None:
+            if (
+                not _has_season_episodes(tmdb_mediainfo, season)
+                and not getattr(tmdb_mediainfo, "episode_groups", None)
+            ):
+                # 兜底：若初始识别（如 Bangumi/豆瓣）虽含 tmdb_id 但未携带 TMDB 季表与剧集组，先按 TMDB 源补拉一次
+                try:
+                    ref_meta = MetaInfo(
+                        title=_strip_season_title(
+                            getattr(tmdb_mediainfo, "title", None)
+                            or getattr(mediainfo, "title", None)
+                            or item.title
+                        )
+                    )
+                    ref_meta.type = MediaType.TV
+                    ref_meta.begin_season = int(season)
+                    refreshed = self._media_chain.recognize_by_meta(
+                        metainfo=ref_meta,
+                        mtype=MediaType.TV,
+                        media_source=MediaSource.TMDB,
+                        media_id=str(tmdb_id),
+                    )
+                    if refreshed:
+                        tmdb_mediainfo = refreshed
+                except Exception as exc:
+                    logger.debug(
+                        f"[榜单订阅助手] 补拉 TMDB 剧集组信息失败（{tmdb_id}）：{sanitize_log_text(str(exc))}"
+                    )
+            if _has_season_episodes(tmdb_mediainfo, season):
+                episode_group = str(getattr(tmdb_mediainfo, "episode_group", None) or "").strip()
+            else:
+                cand_groups = _candidate_season_episode_group_ids(tmdb_mediainfo, int(season))
+                base_title = _strip_season_title(
+                    getattr(tmdb_mediainfo, "title", None)
+                    or getattr(mediainfo, "title", None)
+                    or item.title
+                )
+                for eg_id in cand_groups:
+                    try:
+                        eg_meta = MetaInfo(title=base_title)
+                        eg_meta.type = MediaType.TV
+                        eg_meta.begin_season = int(season)
+                        eg_info = self._media_chain.recognize_by_meta(
+                            metainfo=eg_meta,
+                            mtype=MediaType.TV,
+                            media_source=MediaSource.TMDB,
+                            media_id=str(tmdb_id),
+                            episode_group=eg_id,
+                        )
+                    except TypeError:
+                        # 兼容不支持 episode_group 关键字参数的旧版宿主
+                        break
+                    except Exception as exc:
+                        logger.debug(
+                            f"[榜单订阅助手] 尝试 TMDB 剧集组失败（{base_title} / {eg_id}）：{sanitize_log_text(str(exc))}"
+                        )
+                        continue
+                    if eg_info and _has_season_episodes(eg_info, season):
+                        tmdb_mediainfo = eg_info
+                        episode_group = str(getattr(eg_info, "episode_group", None) or eg_id).strip()
+                        logger.info(
+                            f"[榜单订阅助手] 「{base_title}」第 {int(season)} 季在 TMDB 标准季表无集数，已自动匹配剧集组 {episode_group}"
+                        )
+                        break
+
+        primary_mi = tmdb_mediainfo or mediainfo
+        alt_mi = mediainfo if mediainfo is not primary_mi else None
+
         mp_detail = ""
-        title_q = _strip_season_title(getattr(mediainfo, "title", None) or item.title) if (tmdb_id and rec_type == "tv") else (getattr(mediainfo, "title", None) or item.title)
-        year_q = str(getattr(mediainfo, "year", "") or item.year)
+        title_q = _strip_season_title(getattr(mediainfo, "title", None) or getattr(primary_mi, "title", None) or item.title) if (tmdb_id and rec_type == "tv") else (getattr(mediainfo, "title", None) or getattr(primary_mi, "title", None) or item.title)
+        year_q = str(getattr(mediainfo, "year", "") or getattr(primary_mi, "year", "") or item.year)
         type_q = "电视剧" if rec_type == "tv" else "电影"
         if tmdb_id:
             mp_detail = f"#/media?media_source=themoviedb&media_id={tmdb_id}&title={quote(title_q)}&year={quote(year_q)}&type={quote(type_q)}"
@@ -185,16 +332,7 @@ class _MoviePilotV3Bridge:
         elif bangumi_id:
             mp_detail = f"#/media?media_source=bangumi&media_id={bangumi_id}&title={quote(title_q)}&year={quote(year_q)}&type={quote(type_q)}"
 
-        season = item.season
-        if rec_type == "tv" and not season:
-            seasons = getattr(mediainfo, "seasons", None)
-            if isinstance(seasons, dict) and seasons:
-                valid_s = [int(k) for k in seasons.keys() if str(k).isdigit() and int(k) > 0]
-                season = max(valid_s) if valid_s else 1
-            else:
-                season = 1
-
-        status_raw = str(getattr(mediainfo, "status", "") or "")
+        status_raw = str(getattr(primary_mi, "status", "") or getattr(mediainfo, "status", "") or "")
         airing_status = ""
         if status_raw in ("Returning Series", "In Production", "Planned"):
             airing_status = "airing"
@@ -203,28 +341,34 @@ class _MoviePilotV3Bridge:
 
         return {
             "tmdb_id": str(tmdb_id) if tmdb_id else None,
-            "imdb_id": getattr(mediainfo, "imdb_id", None),
+            "imdb_id": getattr(primary_mi, "imdb_id", None) or getattr(mediainfo, "imdb_id", None),
             "douban_id": str(douban_id) if douban_id else None,
             "bangumi_id": str(bangumi_id) if bangumi_id else None,
-            "title": getattr(mediainfo, "title", None) or item.title,
-            "original_title": getattr(mediainfo, "original_title", None) or "",
-            "year": str(getattr(mediainfo, "year", "") or item.year),
+            "title": getattr(mediainfo, "title", None) or getattr(primary_mi, "title", None) or item.title,
+            "original_title": getattr(mediainfo, "original_title", None) or getattr(primary_mi, "original_title", None) or "",
+            "year": str(getattr(mediainfo, "year", "") or getattr(primary_mi, "year", "") or item.year),
             "media_type": rec_type,
-            "poster": getattr(mediainfo, "poster_path", None) or "",
-            "overview": getattr(mediainfo, "overview", None) or "",
-            "vote_average": getattr(mediainfo, "vote_average", None),
-            "vote_count": getattr(mediainfo, "vote_count", None),
+            "poster": getattr(mediainfo, "poster_path", None) or getattr(primary_mi, "poster_path", None) or "",
+            "overview": getattr(mediainfo, "overview", None) or getattr(primary_mi, "overview", None) or "",
+            "vote_average": getattr(mediainfo, "vote_average", None) or getattr(primary_mi, "vote_average", None),
+            "vote_count": getattr(mediainfo, "vote_count", None) or getattr(primary_mi, "vote_count", None),
             "season": season,
+            "episode_group": episode_group,
             "airing_status": airing_status,
             "mp_detail_path": mp_detail,
             "confident": confident,
-            "_raw_mediainfo": mediainfo,
+            "_raw_mediainfo": primary_mi,
+            "_alt_mediainfo": alt_mi,
         }
 
     def subscribe_exists(self, recognized: Dict[str, Any], item: RankingItem) -> bool:
-        """仅检查 MoviePilot 订阅列表是否已存在，不把媒体库混入订阅判断。"""
-        mediainfo = recognized.get("_raw_mediainfo")
-        if not mediainfo:
+        """仅检查 MoviePilot 订阅列表是否已存在（同时校验 TMDB/剧集组主身份与原始来源身份）。"""
+        candidates = [
+            mi
+            for mi in (recognized.get("_raw_mediainfo"), recognized.get("_alt_mediainfo"))
+            if mi is not None
+        ]
+        if not candidates:
             return False
         meta = MetaInfo(title=recognized.get("title") or item.title)
         if recognized.get("media_type") == "tv":
@@ -233,40 +377,57 @@ class _MoviePilotV3Bridge:
                 meta.begin_season = int(recognized["season"])
         else:
             meta.type = MediaType.MOVIE
-        try:
-            return bool(SubscribeChain.exists(mediainfo=mediainfo, meta=meta))
-        except Exception as exc:
-            logger.warning(f"[榜单订阅助手] 检查订阅是否存在异常：{sanitize_log_text(str(exc))}")
-            return False
+        for mediainfo in candidates:
+            try:
+                if bool(SubscribeChain.exists(mediainfo=mediainfo, meta=meta)):
+                    return True
+            except Exception as exc:
+                logger.warning(f"[榜单订阅助手] 检查订阅是否存在异常：{sanitize_log_text(str(exc))}")
+        return False
 
     def media_library_exists(self, recognized: Dict[str, Any]) -> bool:
         """按 MoviePilot V3 官方 ExistMediaInfo(type, seasons, server_type, server, itemid) 判断媒体库是否已入库。"""
-        mediainfo = recognized.get("_raw_mediainfo")
-        if not mediainfo:
+        candidates = [
+            mi
+            for mi in (recognized.get("_raw_mediainfo"), recognized.get("_alt_mediainfo"))
+            if mi is not None
+        ]
+        if not candidates:
             return False
-        try:
-            exist_info = self._media_chain.media_exists(mediainfo=mediainfo)
-            if not exist_info:
-                return False
-            if recognized.get("media_type") == "tv":
-                seasons = getattr(exist_info, "seasons", None)
-                if isinstance(seasons, dict):
-                    season_num = recognized.get("season")
-                    if season_num and int(season_num) in seasons:
-                        return bool(seasons.get(int(season_num)))
-                    return any(bool(eps) for eps in seasons.values())
-            return bool(
-                getattr(exist_info, "itemid", None)
-                or getattr(exist_info, "server", None)
-                or getattr(exist_info, "server_type", None)
-            )
-        except Exception as exc:
-            logger.warning(f"[榜单订阅助手] 刷新媒体库状态异常：{sanitize_log_text(str(exc))}")
-            return False
+        for mediainfo in candidates:
+            try:
+                exist_info = self._media_chain.media_exists(mediainfo=mediainfo)
+                if not exist_info:
+                    continue
+                if recognized.get("media_type") == "tv":
+                    seasons = getattr(exist_info, "seasons", None)
+                    if isinstance(seasons, dict):
+                        season_num = recognized.get("season")
+                        if season_num and int(season_num) in seasons:
+                            if bool(seasons.get(int(season_num))):
+                                return True
+                            continue
+                        if any(bool(eps) for eps in seasons.values()):
+                            return True
+                        continue
+                if bool(
+                    getattr(exist_info, "itemid", None)
+                    or getattr(exist_info, "server", None)
+                    or getattr(exist_info, "server_type", None)
+                ):
+                    return True
+            except Exception as exc:
+                logger.warning(f"[榜单订阅助手] 刷新媒体库状态异常：{sanitize_log_text(str(exc))}")
+        return False
 
     def add_subscribe(self, recognized: Dict[str, Any], item: RankingItem) -> Tuple[bool, str]:
         mtype = MediaType.TV if recognized.get("media_type") == "tv" else MediaType.MOVIE
         season = int(recognized["season"]) if (mtype == MediaType.TV and recognized.get("season")) else None
+        episode_group = (
+            str(recognized.get("episode_group") or "").strip() or None
+            if mtype == MediaType.TV
+            else None
+        )
 
         media_source = None
         media_id = None
@@ -280,18 +441,29 @@ class _MoviePilotV3Bridge:
             media_source = MediaSource.Bangumi
             media_id = str(recognized["bangumi_id"])
 
+        add_kwargs: Dict[str, Any] = {
+            "title": recognized.get("title") or item.title,
+            "year": str(recognized.get("year") or item.year),
+            "mtype": mtype,
+            "season": season,
+            "username": self._username,
+            "message": False,
+            "exist_ok": True,
+            "media_source": media_source,
+            "media_id": media_id,
+        }
+        if episode_group:
+            add_kwargs["episode_group"] = episode_group
+
         try:
-            sid, message = self._subscribe_chain.add(
-                title=recognized.get("title") or item.title,
-                year=str(recognized.get("year") or item.year),
-                mtype=mtype,
-                season=season,
-                username=self._username,
-                message=False,
-                exist_ok=True,
-                media_source=media_source,
-                media_id=media_id,
-            )
+            try:
+                sid, message = self._subscribe_chain.add(**add_kwargs)
+            except TypeError:
+                if "episode_group" in add_kwargs:
+                    add_kwargs.pop("episode_group", None)
+                    sid, message = self._subscribe_chain.add(**add_kwargs)
+                else:
+                    raise
             if sid:
                 return True, message or "新增订阅成功"
             return False, message or "订阅接口返回空 ID"
@@ -305,7 +477,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe_icon.png"
-    plugin_version = "3.5.9"
+    plugin_version = "3.5.10"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"

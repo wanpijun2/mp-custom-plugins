@@ -137,6 +137,7 @@ class RankingItem:
     year: str = ""
     media_type: str = "movie"  # movie / tv
     season: Optional[int] = None
+    episode_group: str = ""
     airing_status: str = ""  # airing / ended / upcoming / ""
     poster: str = ""
     overview: str = ""
