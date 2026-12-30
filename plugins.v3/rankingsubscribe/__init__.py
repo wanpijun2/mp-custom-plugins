@@ -56,10 +56,16 @@ def _unwrap_user_arg(user: Any) -> Any:
     return user
 
 
+def _reject_missing_admin_auth() -> Any:
+    """宿主管理员依赖导入失败时严格 fail-closed，拒绝所有写操作。"""
+    raise HTTPException(status_code=403, detail="管理员权限校验不可用")
+
+
 def _is_admin_user(user: Any) -> bool:
+    """严格 fail-closed：仅明确传入已激活超级管理员对象时返回 True，None 或未知对象一律返回 False。"""
     resolved = _unwrap_user_arg(user)
     if resolved is None:
-        return True
+        return False
     return bool(getattr(resolved, "is_superuser", False))
 
 from app.chain.media import MediaChain
@@ -549,7 +555,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe_icon.png"
-    plugin_version = "3.6.5"
+    plugin_version = "3.6.6"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -572,13 +578,30 @@ class RankingSubscribe(_PluginBase):
         self._cron: str = DEFAULT_CRON
         self._notify: bool = True
         self._lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._run_generation: int = 0
         self._stop_event = threading.Event()
-        self._bg_threads_lock = threading.Lock()
         self._bg_threads: List[threading.Thread] = []
+
+    def _rotate_generation(self, stop_only: bool = False) -> Tuple[int, threading.Event]:
+        """
+        推进运行代数并永久置位上一代停止事件。
+        旧代后台线程即便网络阻塞数十秒，在插件重新初始化后仍持有旧代已置位 Event 与旧代数，绝不会写入脏数据。
+        """
+        with self._state_lock:
+            self._stop_event.set()
+            self._run_generation += 1
+            if not stop_only:
+                self._stop_event = threading.Event()
+            return self._run_generation, self._stop_event
+
+    def _current_generation(self) -> Tuple[int, threading.Event]:
+        with self._state_lock:
+            return self._run_generation, self._stop_event
 
     def _spawn_bg_thread(self, target: Any, name: str = "RankingSubscribe-Sync") -> threading.Thread:
         t = threading.Thread(target=target, name=name, daemon=True)
-        with self._bg_threads_lock:
+        with self._state_lock:
             self._bg_threads = [th for th in self._bg_threads if th.is_alive()]
             self._bg_threads.append(t)
         t.start()
@@ -586,7 +609,7 @@ class RankingSubscribe(_PluginBase):
 
     def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
         try:
-            self._stop_event.clear()
+            gen, stop_evt = self._rotate_generation(stop_only=False)
             _, defaults = build_form()
             merged = dict(defaults)
             if isinstance(config, dict):
@@ -599,7 +622,10 @@ class RankingSubscribe(_PluginBase):
             # 首次启用且尚无缓存，或上次刷新存在失败项（如刚补填 RSS_TOKEN），后台自动拉取一次
             prev_latest = self.get_data(self._DATA_KEY_LATEST) or {}
             if self._enabled and (not prev_latest or prev_latest.get("failed_count", 0) > 0):
-                self._spawn_bg_thread(self.run_scheduled_sync, name="RankingSubscribe-InitSync")
+                self._spawn_bg_thread(
+                    lambda: self.run_scheduled_sync(expected_gen=gen, run_stop_event=stop_evt),
+                    name="RankingSubscribe-InitSync",
+                )
         except Exception as exc:
             logger.error(f"[榜单订阅助手] 初始化配置失败（已安全降级禁用）：{sanitize_log_text(str(exc))}")
             self._enabled = False
@@ -719,10 +745,10 @@ class RankingSubscribe(_PluginBase):
 
     @staticmethod
     def _admin_route_dependencies() -> List[Any]:
-        """在真实 MoviePilot V3 宿主中为写操作接口挂载超级管理员校验依赖。"""
+        """为全部写操作接口挂载超级管理员校验依赖（宿主依赖缺失时严格 fail-closed 拒绝访问）。"""
         if _HOST_REQUIRE_SUPERUSER is not None:
             return [Depends(_HOST_REQUIRE_SUPERUSER)]
-        return []
+        return [Depends(_reject_missing_admin_auth)]
 
     def get_api(self) -> List[Dict[str, Any]]:
         admin_deps = self._admin_route_dependencies()
@@ -868,9 +894,9 @@ class RankingSubscribe(_PluginBase):
         return None
 
     def stop_service(self) -> None:
-        """插件停用或重载时通知后台同步线程优雅退出并等待短暂收尾。"""
-        self._stop_event.set()
-        with self._bg_threads_lock:
+        """插件停用或重载时永久置位当前代停止信号、推进代数并等待后台线程短暂收尾。"""
+        self._rotate_generation(stop_only=True)
+        with self._state_lock:
             threads = list(self._bg_threads)
             self._bg_threads.clear()
         current = threading.current_thread()
@@ -883,6 +909,7 @@ class RankingSubscribe(_PluginBase):
     def _build_service(
         self,
         release_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+        stop_event: Optional[threading.Event] = None,
     ) -> RankingSyncService:
         proxies = getattr(settings, "PROXY", None)
         req_timeout = int(self._config.get("request_timeout") or 15)
@@ -933,7 +960,7 @@ class RankingSubscribe(_PluginBase):
             logger=logger,
             release_cache=release_cache,
             tmdb_release_fetcher=tmdb_release_fetcher if tmdb_api_key else None,
-            stop_event=self._stop_event,
+            stop_event=stop_event if stop_event is not None else self._stop_event,
         )
 
     def _load_subscribed_keys(self) -> List[str]:
@@ -967,14 +994,32 @@ class RankingSubscribe(_PluginBase):
         # 上限保留最近 2000 个键，控制存储体积
         self.save_data(self._DATA_KEY_SUBSCRIBED_KEYS, existing[-2000:])
 
-    def _execute_feeds(self, target_feeds, send_notify: bool = True) -> Dict[str, Any]:
-        if self._stop_event.is_set():
-            return {"success": False, "message": "插件已停止，任务已取消"}
+    def _is_generation_stale(self, expected_gen: int, run_stop_event: threading.Event) -> bool:
+        with self._state_lock:
+            return run_stop_event.is_set() or expected_gen != self._run_generation
+
+    def _execute_feeds(
+        self,
+        target_feeds,
+        send_notify: bool = True,
+        expected_gen: Optional[int] = None,
+        run_stop_event: Optional[threading.Event] = None,
+    ) -> Dict[str, Any]:
+        cur_gen, cur_stop = self._current_generation()
+        gen = cur_gen if expected_gen is None else expected_gen
+        stop_evt = cur_stop if run_stop_event is None else run_stop_event
+        if self._is_generation_stale(gen, stop_evt):
+            return {"success": False, "message": "插件已停止或已重载，任务已取消"}
         if not self._lock.acquire(blocking=False):
             return {"success": False, "message": "已有刷新任务正在执行，请稍后再试"}
         try:
+            if self._is_generation_stale(gen, stop_evt):
+                return {"success": False, "message": "插件已停止或已重载，任务已取消"}
             release_cache = self.get_data(self._DATA_KEY_RELEASE_CACHE) or {}
-            service = self._build_service(release_cache=release_cache)
+            try:
+                service = self._build_service(release_cache=release_cache, stop_event=stop_evt)
+            except TypeError:
+                service = self._build_service(release_cache=release_cache)
             existing_pending = self.get_data(self._DATA_KEY_PENDING) or []
             prev_sub_keys = self._load_subscribed_keys()
             summary = service.run_feeds(
@@ -982,9 +1027,9 @@ class RankingSubscribe(_PluginBase):
                 existing_pending=existing_pending,
                 previously_subscribed_keys=prev_sub_keys,
             )
-            if self._stop_event.is_set() or summary.get("aborted"):
-                logger.info("[榜单订阅助手] 插件已停用或重载，放弃写入中断任务的缓存与通知")
-                return {"success": False, "message": "插件已停止，刷新任务已中止"}
+            if self._is_generation_stale(gen, stop_evt) or summary.get("aborted"):
+                logger.info("[榜单订阅助手] 插件已停用或重载，放弃写入旧代任务的缓存与通知")
+                return {"success": False, "message": "插件已停止或已重载，刷新任务已中止"}
             self._record_subscribed_keys(summary.get("newly_subscribed_keys") or [])
             if service.release_cache_dirty:
                 self.save_data(
@@ -1063,13 +1108,22 @@ class RankingSubscribe(_PluginBase):
         finally:
             self._lock.release()
 
-    def run_scheduled_sync(self) -> Dict[str, Any]:
+    def run_scheduled_sync(
+        self,
+        expected_gen: Optional[int] = None,
+        run_stop_event: Optional[threading.Event] = None,
+    ) -> Dict[str, Any]:
         if not self._enabled:
             return {"success": False, "message": "插件未启用"}
         feeds = [f for f in build_effective_feeds(self._config) if f.enabled]
         if not feeds:
             return {"success": True, "message": "未启用任何榜单"}
-        return self._execute_feeds(feeds, send_notify=True)
+        return self._execute_feeds(
+            feeds,
+            send_notify=True,
+            expected_gen=expected_gen,
+            run_stop_event=run_stop_event,
+        )
 
     @staticmethod
     def _resp(success: bool, message: str = "", data: Any = None) -> Dict[str, Any]:
@@ -1082,13 +1136,19 @@ class RankingSubscribe(_PluginBase):
 
     def _trigger_async_feeds(self, feeds: List[Any], send_notify: bool, label: str) -> Dict[str, Any]:
         """后台线程执行刷新，接口立即返回，避免前端等待超时误报「刷新失败」。"""
-        if self._stop_event.is_set():
+        gen, stop_evt = self._current_generation()
+        if stop_evt.is_set():
             return self._resp(False, "插件当前已停止，无法触发刷新")
         if self._lock.locked():
             return self._resp(True, "已有刷新任务正在后台运行，请稍候重新打开查看")
 
         def _worker():
-            self._execute_feeds(feeds, send_notify=send_notify)
+            self._execute_feeds(
+                feeds,
+                send_notify=send_notify,
+                expected_gen=gen,
+                run_stop_event=stop_evt,
+            )
 
         self._spawn_bg_thread(_worker, name="RankingSubscribe-ManualSync")
         return self._resp(True, f"已在后台开始刷新{label}（共 {len(feeds)} 个榜单），请稍候重新打开查看")
@@ -1220,7 +1280,10 @@ class RankingSubscribe(_PluginBase):
         return self._resp(True, "ok", data)
 
     def _sync_current_library_status(self, latest: Dict[str, Any]) -> None:
-        """打开页面时直接对照本地 MediaServerItem 与 Subscribe 表实时校准全部条目状态（毫秒级、零网络开销）。"""
+        """
+        打开页面时通过 MoviePilot V3 官方 Oper 层（MediaServerOper / SubscribeOper）实时校准卡片状态，
+        不直接导入宿主 ORM Model 或操作 SessionFactory。
+        """
         feeds_data = latest.get("feeds") or []
         if not feeds_data:
             return
@@ -1230,148 +1293,42 @@ class RankingSubscribe(_PluginBase):
         self._last_library_status_check = now
 
         try:
-            from app.db import SessionFactory
-            from app.db.models.mediaserver import MediaServerItem
-            from app.db.models.subscribe import Subscribe
+            try:
+                from app.db.oper.mediaserver import MediaServerOper
+                from app.db.oper.subscribe import SubscribeOper
+            except ImportError:
+                from app.db.mediaserver_oper import MediaServerOper
+                from app.db.subscribe_oper import SubscribeOper
         except Exception:
             return
 
-        changed = False
-        # 先收集当前页面需要校准的 ID 与（仅缺 tmdb_id 时的）标题集合，避免大媒体库全表扫描
-        query_ids: set = set()
-        query_titles: set = set()
-        has_candidate_items = False
-        for feed in feeds_data:
-            for raw in feed.get("items") or []:
-                if raw.get("status") not in ("exists", "subscribed", "skipped"):
-                    continue
-                has_candidate_items = True
-                for field_name in ("tmdb_id", "douban_id", "bangumi_id"):
-                    val = str(raw.get(field_name) or "").strip()
-                    if val:
-                        query_ids.add(val)
-                if not raw.get("tmdb_id"):
-                    raw_t = str(raw.get("title") or "").strip()
-                    if raw_t:
-                        query_titles.add(raw_t)
-                        stripped_t = _strip_season_title(raw_t)
-                        if stripped_t:
-                            query_titles.add(stripped_t)
-        if not has_candidate_items or (not query_ids and not query_titles):
+        has_candidate_items = any(
+            raw.get("status") in ("exists", "subscribed", "skipped")
+            for feed in feeds_data
+            for raw in (feed.get("items") or [])
+        )
+        if not has_candidate_items:
             return
 
+        changed = False
         try:
-            with SessionFactory() as db:
-                ms_cols = [
-                    MediaServerItem.media_id,
-                    MediaServerItem.title,
-                    MediaServerItem.item_type,
-                ]
-                has_ms_source = hasattr(MediaServerItem, "media_source")
-                has_ms_season = hasattr(MediaServerItem, "seasoninfo")
-                has_ms_year = hasattr(MediaServerItem, "year")
-                if has_ms_source:
-                    ms_cols.append(MediaServerItem.media_source)
-                if has_ms_season:
-                    ms_cols.append(MediaServerItem.seasoninfo)
-                if has_ms_year:
-                    ms_cols.append(MediaServerItem.year)
-                ms_query = db.query(*ms_cols)
-                if hasattr(ms_query, "filter") and hasattr(MediaServerItem.media_id, "in_"):
-                    try:
-                        from sqlalchemy import or_ as _sa_or
-                    except Exception:
-                        _sa_or = None
-                    ms_conds = []
-                    if query_ids:
-                        ms_conds.append(MediaServerItem.media_id.in_(list(query_ids)))
-                    if query_titles and hasattr(MediaServerItem.title, "in_"):
-                        ms_conds.append(MediaServerItem.title.in_(list(query_titles)))
-                    if len(ms_conds) == 1:
-                        ms_query = ms_query.filter(ms_conds[0])
-                    elif len(ms_conds) > 1 and _sa_or is not None:
-                        ms_query = ms_query.filter(_sa_or(*ms_conds))
-                ms_rows = ms_query.all()
-
-                sub_cols = [
-                    Subscribe.media_id,
-                    Subscribe.media_source,
-                    Subscribe.name,
-                    Subscribe.type,
-                    Subscribe.season,
-                ]
-                has_sub_year = hasattr(Subscribe, "year")
-                if has_sub_year:
-                    sub_cols.append(Subscribe.year)
-                sub_query = db.query(*sub_cols)
-                if hasattr(sub_query, "filter") and hasattr(Subscribe.media_id, "in_"):
-                    try:
-                        from sqlalchemy import or_ as _sa_or
-                    except Exception:
-                        _sa_or = None
-                    sub_conds = []
-                    if query_ids:
-                        sub_conds.append(Subscribe.media_id.in_(list(query_ids)))
-                    if query_titles and hasattr(Subscribe.name, "in_"):
-                        sub_conds.append(Subscribe.name.in_(list(query_titles)))
-                    if len(sub_conds) == 1:
-                        sub_query = sub_query.filter(sub_conds[0])
-                    elif len(sub_conds) > 1 and _sa_or is not None:
-                        sub_query = sub_query.filter(_sa_or(*sub_conds))
-                sub_rows = sub_query.all()
-
-            def _merge_seasoninfo(target_map: Dict[Any, Dict[str, Any]], key: Any, sinfo: Any) -> None:
-                entry = target_map.setdefault(key, {"seasons": {}, "has_any": True})
-                if isinstance(sinfo, dict) and sinfo:
-                    for sk, sv in sinfo.items():
-                        if sv:
-                            entry["seasons"][str(sk)] = sv
-
-            ms_by_id: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
-            ms_by_title: Dict[Tuple[str, str], Dict[str, Any]] = {}
-            ms_by_title_year: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
-            ms_title_to_tmdb: Dict[Tuple[str, str], str] = {}
-            for row in ms_rows:
-                idx = 0
-                mid, mtitle, mtype = row[0], row[1], row[2]
-                idx = 3
-                msource_raw = row[idx] if has_ms_source else "themoviedb"
-                if has_ms_source:
-                    idx += 1
-                sinfo = row[idx] if has_ms_season else None
-                if has_ms_season:
-                    idx += 1
-                myear = str(row[idx] or "").strip() if has_ms_year else ""
-
-                m_kind = "tv" if str(mtype or "") in ("电视剧", "TV", "tv", "Series") else "movie"
-                m_src = _norm_media_source(msource_raw) or "tmdb"
-                mid_s = str(mid or "").strip()
-                if mid_s:
-                    _merge_seasoninfo(ms_by_id, (m_kind, m_src, mid_s), sinfo)
-                if mtitle:
-                    tk_full = str(mtitle).strip().lower()
-                    tk_base = _strip_season_title(str(mtitle)).lower()
-                    _merge_seasoninfo(ms_by_title, (m_kind, tk_full), sinfo)
-                    if tk_base != tk_full:
-                        _merge_seasoninfo(ms_by_title, (m_kind, tk_base), sinfo)
-                    if myear:
-                        _merge_seasoninfo(ms_by_title_year, (m_kind, tk_full, myear), sinfo)
-                        if tk_base != tk_full:
-                            _merge_seasoninfo(ms_by_title_year, (m_kind, tk_base, myear), sinfo)
-                    if m_src == "tmdb" and mid_s.isdigit():
-                        ms_title_to_tmdb[(m_kind, tk_full)] = mid_s
-                        ms_title_to_tmdb.setdefault((m_kind, tk_base), mid_s)
+            ms_oper = MediaServerOper()
+            sub_rows = SubscribeOper().list() or []
 
             sub_by_id: Dict[Tuple[str, str, str], set] = {}
             sub_by_title: Dict[Tuple[str, str], set] = {}
             sub_by_title_year: Dict[Tuple[str, str, str], set] = {}
             sub_title_to_tmdb: Dict[Tuple[str, str], str] = {}
-            for row in sub_rows:
-                sid, ssource, sname, stype, sseason = row[0], row[1], row[2], row[3], row[4]
-                syear = str(row[5] or "").strip() if has_sub_year else ""
+            for sub in sub_rows:
+                sid_s = str(getattr(sub, "media_id", None) or "").strip()
+                ssource = getattr(sub, "media_source", None)
+                sname = getattr(sub, "name", None)
+                stype = getattr(sub, "type", None)
+                sseason = getattr(sub, "season", None)
+                syear = str(getattr(sub, "year", None) or "").strip()
+
                 s_kind = "tv" if str(stype or "") in ("电视剧", "TV", "tv") else "movie"
                 s_src = _norm_media_source(ssource) or "tmdb"
-                sid_s = str(sid or "").strip()
                 is_tmdb = s_src == "tmdb" and sid_s.isdigit()
                 try:
                     s_season_int = int(sseason) if (s_kind == "tv" and sseason) else None
@@ -1393,13 +1350,6 @@ class RankingSubscribe(_PluginBase):
                         sub_title_to_tmdb[(s_kind, tk_full)] = sid_s
                         sub_title_to_tmdb.setdefault((s_kind, tk_base), sid_s)
 
-            def _ms_entry_matches(entry: Optional[Dict[str, Any]], kind: str, target_season: Optional[int]) -> bool:
-                if not entry:
-                    return False
-                if kind == "tv" and entry.get("seasons"):
-                    return _season_dict_has_season(entry["seasons"], target_season)
-                return bool(entry.get("has_any"))
-
             def _sub_seasons_match(seasons_set: Optional[set], kind: str, target_season: Optional[int]) -> bool:
                 if not seasons_set:
                     return False
@@ -1407,79 +1357,134 @@ class RankingSubscribe(_PluginBase):
                     return True
                 return (target_season in seasons_set) or (None in seasons_set)
 
+            # 同一次校准内按 (source, id, title, year, mtype, season) 记忆化 MediaServerOper.exists 结果
+            ms_cache: Dict[Tuple[Any, ...], Any] = {}
+
+            def _query_ms_oper(
+                media_source: Any,
+                media_id: str,
+                mtype: str,
+                season: Optional[int],
+                title: Optional[str] = None,
+                year: Optional[str] = None,
+            ) -> Any:
+                cache_key = (str(media_source or ""), media_id, mtype, season, title or "", year or "")
+                if cache_key in ms_cache:
+                    return ms_cache[cache_key]
+                kwargs: Dict[str, Any] = {"mtype": mtype}
+                if media_source is not None and media_id:
+                    kwargs["media_source"] = media_source
+                    kwargs["media_id"] = media_id
+                if title:
+                    kwargs["title"] = title
+                if year:
+                    kwargs["year"] = year
+                if season is not None:
+                    kwargs["season"] = season
+                hit = ms_oper.exists(**kwargs)
+                ms_cache[cache_key] = hit
+                return hit
+
             for feed in feeds_data:
                 for raw in feed.get("items") or []:
                     cur_status = raw.get("status")
                     if cur_status not in ("exists", "subscribed", "skipped"):
                         continue
                     kind = "tv" if raw.get("media_type") == "tv" else "movie"
+                    type_cn = "电视剧" if kind == "tv" else "电影"
                     try:
                         target_season = int(raw["season"]) if (kind == "tv" and raw.get("season")) else None
                     except (TypeError, ValueError):
                         target_season = None
 
+                    tmdb_id = str(raw.get("tmdb_id") or "").strip()
+                    douban_id = str(raw.get("douban_id") or "").strip()
+                    bangumi_id = str(raw.get("bangumi_id") or "").strip()
+
                     typed_ids: List[Tuple[str, str]] = []
-                    for src_key, field_name in (("tmdb", "tmdb_id"), ("douban", "douban_id"), ("bangumi", "bangumi_id")):
-                        val = str(raw.get(field_name) or "").strip()
-                        if val:
-                            typed_ids.append((src_key, val))
+                    if tmdb_id:
+                        typed_ids.append(("tmdb", tmdb_id))
+                    if douban_id:
+                        typed_ids.append(("douban", douban_id))
+                    if bangumi_id:
+                        typed_ids.append(("bangumi", bangumi_id))
 
                     raw_title = str(raw.get("title") or "").strip()
+                    clean_title = _strip_season_title(raw_title) if kind == "tv" else raw_title
                     raw_year = str(raw.get("year") or "").strip()
                     title_full = raw_title.lower()
                     title_base = _strip_season_title(raw_title).lower()
 
-                    # 1) 优先按来源严格匹配 ID（绝不跨平台混用纯数字 ID）
-                    in_lib = any(
-                        _ms_entry_matches(ms_by_id.get((kind, src, cid)), kind, target_season)
-                        for src, cid in typed_ids
-                    )
+                    # 1) 媒体库状态：通过官方 MediaServerOper.exists 严格按来源、ID 与季号查询
+                    ms_hit = None
+                    if tmdb_id:
+                        ms_hit = _query_ms_oper(MediaSource.TMDB, tmdb_id, type_cn, target_season)
+                    else:
+                        if douban_id:
+                            ms_hit = _query_ms_oper(
+                                MediaSource.Douban,
+                                douban_id,
+                                type_cn,
+                                target_season,
+                                title=clean_title or None,
+                                year=raw_year or None,
+                            )
+                        if not ms_hit and bangumi_id:
+                            ms_hit = _query_ms_oper(
+                                MediaSource.Bangumi,
+                                bangumi_id,
+                                type_cn,
+                                target_season,
+                                title=clean_title or None,
+                                year=raw_year or None,
+                            )
+                        if not ms_hit and not douban_id and not bangumi_id and clean_title:
+                            ms_hit = _query_ms_oper(
+                                None,
+                                "",
+                                type_cn,
+                                target_season,
+                                title=clean_title,
+                                year=raw_year or None,
+                            )
+                    in_lib = bool(ms_hit)
+
+                    # 2) 订阅列表状态：严格分源匹配 ID 与季号，仅缺少 tmdb_id 时才回退标题匹配
                     in_sub = any(
                         _sub_seasons_match(sub_by_id.get((kind, src, cid)), kind, target_season)
                         for src, cid in typed_ids
                     )
+                    if not tmdb_id and not in_sub and title_full:
+                        if raw_year:
+                            in_sub = (
+                                _sub_seasons_match(sub_by_title_year.get((kind, title_full, raw_year)), kind, target_season)
+                                or _sub_seasons_match(sub_by_title_year.get((kind, title_base, raw_year)), kind, target_season)
+                            )
+                        if not in_sub:
+                            in_sub = (
+                                _sub_seasons_match(sub_by_title.get((kind, title_full)), kind, target_season)
+                                or _sub_seasons_match(sub_by_title.get((kind, title_base)), kind, target_season)
+                            )
 
-                    # 2) 仅当条目缺少 tmdb_id 时才回退标题匹配（优先同年份，剧集同步校验季数）
-                    if not raw.get("tmdb_id"):
-                        if not in_lib and title_full:
-                            if raw_year:
-                                in_lib = (
-                                    _ms_entry_matches(ms_by_title_year.get((kind, title_full, raw_year)), kind, target_season)
-                                    or _ms_entry_matches(ms_by_title_year.get((kind, title_base, raw_year)), kind, target_season)
-                                )
-                            if not in_lib:
-                                in_lib = (
-                                    _ms_entry_matches(ms_by_title.get((kind, title_full)), kind, target_season)
-                                    or _ms_entry_matches(ms_by_title.get((kind, title_base)), kind, target_season)
-                                )
-                        if not in_sub and title_full:
-                            if raw_year:
-                                in_sub = (
-                                    _sub_seasons_match(sub_by_title_year.get((kind, title_full, raw_year)), kind, target_season)
-                                    or _sub_seasons_match(sub_by_title_year.get((kind, title_base, raw_year)), kind, target_season)
-                                )
-                            if not in_sub:
-                                in_sub = (
-                                    _sub_seasons_match(sub_by_title.get((kind, title_full)), kind, target_season)
-                                    or _sub_seasons_match(sub_by_title.get((kind, title_base)), kind, target_season)
-                                )
-
-                    # 若老缓存缺少 tmdb_id，但订阅表/媒体库匹配到了 TMDB ID，顺手升级详情链接为 TMDB 源
-                    if not raw.get("tmdb_id"):
+                    # 若老缓存缺少 tmdb_id，但订阅表或媒体库匹配到了 TMDB ID，顺手升级详情链接为 TMDB 源
+                    if not tmdb_id:
+                        ms_tmdb = ""
+                        if ms_hit is not None:
+                            ms_src = _norm_media_source(getattr(ms_hit, "media_source", None))
+                            ms_mid = str(getattr(ms_hit, "media_id", None) or "").strip()
+                            if ms_src == "tmdb" and ms_mid.isdigit():
+                                ms_tmdb = ms_mid
                         matched_tmdb = (
                             sub_title_to_tmdb.get((kind, title_full))
                             or sub_title_to_tmdb.get((kind, title_base))
-                            or ms_title_to_tmdb.get((kind, title_full))
-                            or ms_title_to_tmdb.get((kind, title_base))
+                            or ms_tmdb
                             or ""
                         )
                         if matched_tmdb and matched_tmdb.isdigit():
                             raw["tmdb_id"] = matched_tmdb
-                            type_cn = "电视剧" if kind == "tv" else "电影"
-                            clean_t = _strip_season_title(raw_title) if kind == "tv" else raw_title
                             raw["mp_detail_path"] = (
                                 f"#/media?media_source=themoviedb&media_id={matched_tmdb}"
-                                f"&title={quote(clean_t)}&year={quote(raw_year)}&type={quote(type_cn)}"
+                                f"&title={quote(clean_title)}&year={quote(raw_year)}&type={quote(type_cn)}"
                             )
                             changed = True
 

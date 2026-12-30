@@ -708,9 +708,13 @@ class TestRankingSubscribe(unittest.TestCase):
         api_paths = {entry["path"]: entry for entry in plugin.get_api()}
         self.assertIn("/permissions", api_paths)
         self.assertEqual(api_paths["/permissions"]["methods"], ["GET"])
-        perm_resp = plugin.api_permissions()
-        self.assertTrue(perm_resp["success"])
-        self.assertTrue(perm_resp["data"]["can_manage"])
+        perm_admin = plugin.api_permissions(current_user=types.SimpleNamespace(is_superuser=True))
+        self.assertTrue(perm_admin["success"])
+        self.assertTrue(perm_admin["data"]["can_manage"])
+        # fail-closed：未传入有效用户或非管理员一律返回 can_manage=False
+        perm_anon = plugin.api_permissions()
+        self.assertTrue(perm_anon["success"])
+        self.assertFalse(perm_anon["data"]["can_manage"])
 
         # 默认配置：防空挂开关默认关闭，不影响既有用户行为
         defaults = get_default_config()
@@ -1540,66 +1544,51 @@ class TestRankingSubscribe(unittest.TestCase):
         finally:
             rs_mod.MediaChain = old_mc
 
-        # 2. _sync_current_library_status 分源 ID 严格隔离 + 剧集按季匹配
-        #    模拟数据库：TMDB 12345 剧集仅 S1 在媒体库、仅 S2 在订阅表；
+        # 2. _sync_current_library_status 通过 MoviePilot V3 官方 Oper 层（MediaServerOper / SubscribeOper）校准
+        #    模拟：TMDB 12345 剧集仅 S1 在媒体库、仅 S2 在订阅表；
         #    榜单中有一部 Bangumi ID 恰好也为 12345（无 TMDB ID）的无关番剧，不能撞车误判！
-        fake_ms_rows = [
-            ("12345", "测试长篇剧", "电视剧", "themoviedb", {"1": [1, 2, 3]}, "2024"),
-        ]
-        fake_sub_rows = [
-            ("12345", "themoviedb", "测试长篇剧", "电视剧", 2, "2024"),
-        ]
+        class _FakeMediaServerOper:
+            def exists(self, **kwargs):
+                src = kwargs.get("media_source")
+                mid = str(kwargs.get("media_id") or "")
+                season = kwargs.get("season")
+                if src == rs_mod.MediaSource.TMDB and mid == "12345" and season == 1:
+                    return types.SimpleNamespace(
+                        media_source="themoviedb",
+                        media_id="12345",
+                        seasoninfo={"1": [1, 2, 3]},
+                    )
+                return None
 
-        class _FakeQuery:
-            def __init__(self, rows):
-                self._rows = rows
-
-            def all(self):
-                return self._rows
-
-        class _FakeSession:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-            def query(self, *cols):
-                if any("seasoninfo" in str(c) or "item_type" in str(c) for c in cols):
-                    return _FakeQuery(fake_ms_rows)
-                return _FakeQuery(fake_sub_rows)
+        class _FakeSubscribeOper:
+            def list(self, state=None):
+                return [
+                    types.SimpleNamespace(
+                        media_id="12345",
+                        media_source="themoviedb",
+                        name="测试长篇剧",
+                        type="电视剧",
+                        season=2,
+                        year="2024",
+                    )
+                ]
 
         fake_db_mod = types.ModuleType("app.db")
-        fake_db_mod.SessionFactory = lambda: _FakeSession()
-        fake_models_mod = types.ModuleType("app.db.models")
-        fake_ms_mod = types.ModuleType("app.db.models.mediaserver")
-        fake_ms_mod.MediaServerItem = types.SimpleNamespace(
-            media_id="media_id",
-            title="title",
-            item_type="item_type",
-            media_source="media_source",
-            seasoninfo="seasoninfo",
-            year="year",
-        )
-        fake_sub_mod = types.ModuleType("app.db.models.subscribe")
-        fake_sub_mod.Subscribe = types.SimpleNamespace(
-            media_id="media_id",
-            media_source="media_source",
-            name="name",
-            type="type",
-            season="season",
-            year="year",
-        )
+        fake_oper_mod = types.ModuleType("app.db.oper")
+        fake_ms_oper_mod = types.ModuleType("app.db.oper.mediaserver")
+        fake_ms_oper_mod.MediaServerOper = _FakeMediaServerOper
+        fake_sub_oper_mod = types.ModuleType("app.db.oper.subscribe")
+        fake_sub_oper_mod.SubscribeOper = _FakeSubscribeOper
 
         saved_modules = {
             name: sys.modules.get(name)
-            for name in ("app.db", "app.db.models", "app.db.models.mediaserver", "app.db.models.subscribe")
+            for name in ("app.db", "app.db.oper", "app.db.oper.mediaserver", "app.db.oper.subscribe")
         }
         try:
             sys.modules["app.db"] = fake_db_mod
-            sys.modules["app.db.models"] = fake_models_mod
-            sys.modules["app.db.models.mediaserver"] = fake_ms_mod
-            sys.modules["app.db.models.subscribe"] = fake_sub_mod
+            sys.modules["app.db.oper"] = fake_oper_mod
+            sys.modules["app.db.oper.mediaserver"] = fake_ms_oper_mod
+            sys.modules["app.db.oper.subscribe"] = fake_sub_oper_mod
 
             plugin = RankingSubscribe()
             latest_data = {
@@ -1738,8 +1727,10 @@ class TestRankingSubscribe(unittest.TestCase):
         self.assertTrue(custom_on[0].subscribe)
         self.assertFalse(custom_on[1].subscribe)
 
-        # 2. stop_service() 优雅中止后台同步线程，不写入中断任务的缓存或发送通知
+        # 2. stop_service() + 代数隔离：即使在旧线程尚未返回时重新 init_plugin()，旧代线程仍永久失效，绝不写入脏缓存或发通知
         started_evt = threading.Event()
+        release_old_evt = threading.Event()
+        finished_old_evt = threading.Event()
         plugin = RankingSubscribe()
         plugin.save_data(plugin._DATA_KEY_LATEST, {"finished_at": "old", "feeds": []})
         plugin.init_plugin({"enabled": True, "notify": True, "bgm_enabled": False})
@@ -1755,44 +1746,73 @@ class TestRankingSubscribe(unittest.TestCase):
 
             def run_feeds(self, target_feeds, **kwargs):
                 started_evt.set()
-                self._stop_event.wait(timeout=2.0)
+                release_old_evt.wait(timeout=3.0)
+                aborted = self._stop_event.is_set()
+                finished_old_evt.set()
                 return {
                     "finished_at": "new-aborted",
                     "feeds": [],
-                    "aborted": self._stop_event.is_set(),
+                    "aborted": aborted,
                 }
 
-        plugin._build_service = lambda release_cache=None: _SlowSvc(plugin._stop_event)
+        plugin._build_service = lambda release_cache=None, stop_event=None: _SlowSvc(stop_event)
         fake_feed = FeedConfig(
             id="f_stop", name="测试榜", section="movie", source="tmdb", media_type="movie",
             url="https://demo.workers.dev/movie", enabled=True, subscribe=False,
         )
+        old_gen = plugin._run_generation
+        old_stop_evt = plugin._stop_event
         resp = plugin._trigger_async_feeds([fake_feed], send_notify=True, label="测试")
         self.assertTrue(resp["success"])
         self.assertTrue(started_evt.wait(timeout=2.0))
+        # 模拟重载：在旧线程还卡在网络请求时重新 init_plugin()
+        plugin.init_plugin({"enabled": True, "notify": True, "bgm_enabled": False})
+        self.assertGreater(plugin._run_generation, old_gen)
+        self.assertTrue(old_stop_evt.is_set())          # 旧代事件永久置位
+        self.assertFalse(plugin._stop_event.is_set())   # 新代拥有全新事件
+        release_old_evt.set()
+        self.assertTrue(finished_old_evt.wait(timeout=2.0))
         plugin.stop_service()
-        self.assertTrue(plugin._stop_event.is_set())
         self.assertEqual(plugin.get_data(plugin._DATA_KEY_LATEST)["finished_at"], "old")
         self.assertEqual(len(notify_calls), 0)
 
-        # 3. 权限校验：/permissions 与 /state 按登录用户区分管理员与普通用户；宿主存在超级管理员依赖时挂载到全部写接口
+        # 3. 权限校验（严格 fail-closed）：None 或普通用户均返回 can_manage=False；宿主依赖缺失时写接口挂载拒绝依赖
         admin_user = types.SimpleNamespace(is_superuser=True)
         normal_user = types.SimpleNamespace(is_superuser=False)
         self.assertTrue(plugin.api_permissions(current_user=admin_user)["data"]["can_manage"])
         self.assertFalse(plugin.api_permissions(current_user=normal_user)["data"]["can_manage"])
+        self.assertFalse(plugin.api_permissions(current_user=None)["data"]["can_manage"])
         self.assertTrue(plugin.api_state(current_user=admin_user)["data"]["can_manage"])
         self.assertFalse(plugin.api_state(current_user=normal_user)["data"]["can_manage"])
+        self.assertFalse(plugin.api_state(current_user=None)["data"]["can_manage"])
 
         old_req_super = rs_mod._HOST_REQUIRE_SUPERUSER
         try:
-            rs_mod._HOST_REQUIRE_SUPERUSER = lambda: None
-            api_list = plugin.get_api()
+            # 模拟宿主认证模块导入失败：所有写接口仍必须挂载 fail-closed 拒绝依赖并抛出 403
+            rs_mod._HOST_REQUIRE_SUPERUSER = None
+            api_list_fallback = plugin.get_api()
             readonly_paths = {"/state", "/permissions", "/presets"}
-            for entry in api_list:
+            for entry in api_list_fallback:
                 if entry["path"] in readonly_paths:
                     self.assertNotIn("dependencies", entry)
                 else:
-                    self.assertTrue(entry.get("dependencies"), f"{entry['path']} 缺少管理员权限依赖")
+                    deps = entry.get("dependencies") or []
+                    self.assertEqual(len(deps), 1, f"{entry['path']} 缺少 fail-closed 权限依赖")
+                    dep_fn = getattr(deps[0], "dependency", deps[0])
+                    with self.assertRaises(rs_mod.HTTPException) as ctx:
+                        dep_fn()
+                    self.assertEqual(ctx.exception.status_code, 403)
+
+            # 模拟真实宿主：写接口挂载宿主超级管理员依赖
+            fake_super_dep = lambda: admin_user
+            rs_mod._HOST_REQUIRE_SUPERUSER = fake_super_dep
+            api_list_host = plugin.get_api()
+            for entry in api_list_host:
+                if entry["path"] not in readonly_paths:
+                    deps = entry.get("dependencies") or []
+                    self.assertEqual(len(deps), 1)
+                    dep_fn = getattr(deps[0], "dependency", deps[0])
+                    self.assertIs(dep_fn, fake_super_dep)
         finally:
             rs_mod._HOST_REQUIRE_SUPERUSER = old_req_super
 

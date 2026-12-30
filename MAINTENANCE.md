@@ -62,9 +62,9 @@ D:\docker\MP插件 (mp-custom-plugins)
    - MoviePilot V3 PostgreSQL 的 `MediaServerItem.seasoninfo` 键是**字符串**（如 `{"1": [1..23], "2": [1..21]}`），而部分内存对象 `ExistMediaInfo.seasons` 可能是**整数**键（如 `{1: [...]}`）。
    - `_season_dict_has_season()` 同时兼容 `int` 和 `str` 键；且当明确指定目标 `season`（如第 2 季）时，若 `seasons` 字典中不含该季，**必须判定为未入库**，绝不能回退到 `any(seasons.values())`，否则会导致“S1 已入库时 S2 漏订”。
 
-4. **跨平台 ID 隔离（严禁混用数字 ID）**
-   - `MediaServerItem` 与 `Subscribe` 均带有 `media_source` 字段（`themoviedb` / `douban` / `bangumi`）。
-   - `_sync_current_library_status()` 必须按 `(media_type, media_source, media_id)` 严格分源比对，且剧集订阅同时校验 `season`；标题兜底仅在条目缺少对应平台 ID 时触发，避免不同平台纯数字 ID 撞车误判。
+4. **跨平台 ID 隔离与官方 Oper 层访问（禁止直接依赖宿主 ORM Model）**
+   - `_sync_current_library_status()` 统一通过 MoviePilot V3 官方 Oper 层（`app.db.oper.mediaserver.MediaServerOper.exists()` 与 `app.db.oper.subscribe.SubscribeOper.list()`）查询媒体库与订阅表，不再直接导入 `SessionFactory` 或 `app.db.models.*`。
+   - 严格按 `(media_type, media_source, media_id)` 分源比对且剧集同步校验 `season`；标题兜底仅在条目缺少 `tmdb_id` 时触发，避免不同平台纯数字 ID 撞车误判。
 
 5. **TMDB 剧集组（`Episode Group type=6`）自动回退**
    - 部分长篇番剧（如《药屋少女的呢喃》《冰之城墙》）在 TMDB 标准季表将多季合并在 S1，导致直接按 S2/S3 订阅时核心报错「未获取到第 N 季的总集数」。
