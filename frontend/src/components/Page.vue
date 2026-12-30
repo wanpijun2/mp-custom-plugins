@@ -331,7 +331,13 @@
             </div>
 
             <div v-if="!feed.filteredItems.length" class="rs-feed-empty">
-              {{ searchQuery ? '无匹配搜索条件的条目' : '暂无海报数据，点击右侧「刷新」拉取。' }}
+              {{
+                searchQuery
+                  ? '无匹配搜索条件的条目'
+                  : (feed.items?.length && state.blacklist_hide_cards
+                      ? '当前榜单条目均已被黑名单隐藏'
+                      : '暂无海报数据，点击右侧「刷新」拉取。')
+              }}
             </div>
 
             <!-- 默认 10 列完整展示，超出 10 项可点「查看全部」展开 -->
@@ -363,12 +369,11 @@
 
                     <!-- 悬停右上角：一键屏蔽 / 取消屏蔽 -->
                     <button
-                      v-if="(item.status !== 'subscribed' && item.status !== 'exists') || item.blacklisted_rule"
                       type="button"
                       class="rs-block-btn"
                       :class="{ 'is-blocked': !!item.blacklisted_rule }"
                       :disabled="blockingKey === itemKey(item)"
-                      :title="item.blacklisted_rule ? `已屏蔽（${item.blacklisted_rule}），点击取消屏蔽` : '加入订阅黑名单（不再自动订阅）'"
+                      :title="item.blacklisted_rule ? `已屏蔽（${item.blacklisted_rule}），点击取消屏蔽` : '加入订阅黑名单（不再自动订阅，开启隐藏后从海报墙移除）'"
                       @click.stop="toggleBlacklistCard(item)"
                     >
                       {{ blockingKey === itemKey(item) ? '…' : item.blacklisted_rule ? '取消屏蔽' : '⊘ 屏蔽' }}
@@ -383,6 +388,13 @@
                         :title="itemSubTooltip(item)"
                       >
                         {{ statusBadge(item) }}
+                      </span>
+                      <span
+                        v-if="item.blacklisted_rule && (item.status === 'exists' || item.status === 'subscribed')"
+                        class="rs-status-chip rs-status--blocked"
+                        :title="itemSubTooltip(item)"
+                      >
+                        已屏蔽
                       </span>
                       <span v-if="(item.source_feeds || []).length > 1" class="rs-status-chip rs-status--multi">
                         多榜
@@ -654,7 +666,9 @@ const featuredItem = computed(() => {
   if (recent) return { ...recent, _isRecentSub: true }
   for (const key of ['movie', 'tv', 'bangumi']) {
     for (const feed of state.sections[key] || []) {
-      const first = (feed.items || []).find(it => it && it.poster_url)
+      const first = (feed.items || []).find(
+        it => it && it.poster_url && !(state.blacklist_hide_cards && it.blacklisted_rule)
+      )
       if (first) return { ...first, feed_name: feed.name, _isRecentSub: false }
     }
   }
@@ -845,8 +859,10 @@ async function toggleBlacklistCard(item) {
     } else {
       const rule = payload.rule || item.title
       item.blacklisted_rule = rule
-      item.status = 'filtered'
-      item.reason = `命中黑名单：${rule}`
+      if (item.status !== 'exists' && item.status !== 'subscribed') {
+        item.status = 'filtered'
+        item.reason = `命中黑名单：${rule}`
+      }
       showToast(`已将《${item.title}》加入黑名单`, 'info')
     }
     if (payload.blacklist_count !== undefined) {
@@ -956,6 +972,8 @@ function itemScore(it) {
 }
 
 function statusBadge(it) {
+  if (it.status === 'exists') return '已入库'
+  if (it.status === 'subscribed') return '已订阅'
   if (it.blacklisted_rule) {
     return '已屏蔽'
   }
@@ -963,14 +981,15 @@ function statusBadge(it) {
     return '待出源'
   }
   return {
-    subscribed: '已订阅',
-    exists: '已入库',
     pending_confirm: '待确认',
     failed: '识别失败',
   }[it.status] || ''
 }
 
 function statusBadgeClass(it) {
+  if (it.status === 'exists' || it.status === 'subscribed') {
+    return `rs-status--${it.status}`
+  }
   if (it.blacklisted_rule) {
     return 'rs-status--blocked'
   }

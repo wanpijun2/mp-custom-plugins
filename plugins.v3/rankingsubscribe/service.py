@@ -1080,21 +1080,26 @@ class RankingSyncService:
             seen_map[k] = item
 
         # 6. 严格区分「媒体库已入库」与「订阅列表已存在」
+        # 若同时命中黑名单，保留其真实入库/订阅状态，并附加 blacklisted_rule 以便海报墙按需隐藏或取消屏蔽
+        bl_hit = match_blacklist_item(item, blacklist_rules or [])
         media_lib_fn = getattr(self.bridge, "media_library_exists", None)
         if callable(media_lib_fn) and media_lib_fn(recognized):
             item.status = "exists"
             item.reason = "媒体库已存在"
+            if bl_hit:
+                item.blacklisted_rule = bl_hit
             record.exists_count += 1
             return
 
         if self.bridge.subscribe_exists(recognized, item):
             item.status = "subscribed"
             item.reason = "已在订阅列表中"
+            if bl_hit:
+                item.blacklisted_rule = bl_hit
             record.exists_count += 1
             return
 
-        # 6.5 订阅黑名单拦截（已入库与已订阅条目不受影响；命中黑名单绝不自动订阅，也不写入取消保护池）
-        bl_hit = match_blacklist_item(item, blacklist_rules or [])
+        # 6.5 订阅黑名单拦截（命中黑名单绝不自动订阅，也不写入取消保护池）
         if bl_hit:
             item.status = "filtered"
             item.blacklisted_rule = bl_hit

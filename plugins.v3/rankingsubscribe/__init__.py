@@ -482,7 +482,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe_icon.png"
-    plugin_version = "3.6.1"
+    plugin_version = "3.6.2"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -982,8 +982,12 @@ class RankingSubscribe(_PluginBase):
 
     # ---------- 管理员 API 端点 ----------
 
-    @staticmethod
-    def _enrich_item_for_vue(it: Dict[str, Any]) -> Dict[str, Any]:
+    @classmethod
+    def _enrich_item_for_vue(
+        cls,
+        it: Dict[str, Any],
+        blacklist_rules: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
         from urllib.parse import quote
         item = dict(it)
         item["poster_url"] = _resolve_poster_url(item.get("poster") or "")
@@ -1003,6 +1007,24 @@ class RankingSubscribe(_PluginBase):
             else:
                 href = item.get("detail_url") or ""
         item["mp_href"] = href
+
+        # 按当前生效黑名单规则实时评估卡片屏蔽状态，确保在设置页增删规则或切换隐藏后无需重刷即刻生效
+        if blacklist_rules is not None:
+            bl_hit = (
+                match_blacklist_item(cls._dict_to_ranking_item(item), blacklist_rules)
+                if blacklist_rules
+                else None
+            )
+            if bl_hit:
+                item["blacklisted_rule"] = bl_hit
+                if item.get("status") not in ("exists", "subscribed"):
+                    item["status"] = "filtered"
+                    item["reason"] = f"命中黑名单：{bl_hit}"
+            else:
+                item["blacklisted_rule"] = ""
+                if item.get("status") == "filtered" and str(item.get("reason") or "").startswith("命中黑名单"):
+                    item["status"] = "skipped"
+                    item["reason"] = ""
         return item
 
     def api_permissions(self) -> Dict[str, Any]:
@@ -1023,6 +1045,7 @@ class RankingSubscribe(_PluginBase):
             if isinstance(rec, dict) and rec.get("feed_id"):
                 rec_map[rec["feed_id"]] = rec
 
+        blacklist_rules = parse_blacklist_rules(self._config.get("blacklist_keywords") or "")
         sections: Dict[str, List[Dict[str, Any]]] = {
             SECTION_MOVIE: [],
             SECTION_TV: [],
@@ -1030,7 +1053,10 @@ class RankingSubscribe(_PluginBase):
         }
         for f in enabled_feeds:
             rec = rec_map.get(f.id, {})
-            items = [self._enrich_item_for_vue(it) for it in (rec.get("items") or [])]
+            items = [
+                self._enrich_item_for_vue(it, blacklist_rules=blacklist_rules)
+                for it in (rec.get("items") or [])
+            ]
             sections.setdefault(f.section, []).append(
                 {
                     "id": f.id,
@@ -1054,7 +1080,7 @@ class RankingSubscribe(_PluginBase):
             "enabled": self._enabled,
             "auto_subscribe": bool(self._config.get("auto_subscribe", False)),
             "worker_configured": bool(str(self._config.get("worker_base_url") or "").strip()),
-            "blacklist_count": len(parse_blacklist_rules(self._config.get("blacklist_keywords") or "")),
+            "blacklist_count": len(blacklist_rules),
             "blacklist_hide_cards": bool(self._config.get("blacklist_hide_cards", False)),
             "last_time": latest.get("finished_at") or "",
             "stats": {
@@ -1344,18 +1370,17 @@ class RankingSubscribe(_PluginBase):
         if added:
             self._save_plugin_config_safely()
 
-        # 同步标记本地缓存中匹配该规则的未入库/未订阅卡片，前端无需等刷新即可立刻反馈
+        # 同步标记本地缓存中匹配该规则的卡片（已入库/已订阅保留原状态，同时附加 blacklisted_rule 以支持隐藏与取消屏蔽）
         latest = self.get_data(self._DATA_KEY_LATEST) or {}
         changed = False
         for rec in (latest.get("feeds") or []):
             for it in (rec.get("items") or []):
-                if it.get("status") in ("exists", "subscribed"):
-                    continue
                 hit = match_blacklist_item(self._dict_to_ranking_item(it), [rule])
                 if hit:
-                    it["status"] = "filtered"
                     it["blacklisted_rule"] = hit
-                    it["reason"] = f"命中黑名单：{hit}"
+                    if it.get("status") not in ("exists", "subscribed"):
+                        it["status"] = "filtered"
+                        it["reason"] = f"命中黑名单：{hit}"
                     changed = True
         if changed:
             self.save_data(self._DATA_KEY_LATEST, latest)

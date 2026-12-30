@@ -1429,42 +1429,77 @@ class TestRankingSubscribe(unittest.TestCase):
         res_items = summary["feeds"][0]["items"]
         self.assertEqual(res_items[0]["status"], "filtered")
         self.assertEqual(res_items[0]["blacklisted_rule"], "被拉黑")
-        self.assertEqual(res_items[1]["status"], "exists")  # 已入库优先，不被关键词黑名单覆盖
-        self.assertEqual(res_items[1]["blacklisted_rule"], "")
+        self.assertEqual(res_items[1]["status"], "exists")  # 已入库状态保留，同时打上黑名单标记以支持海报墙隐藏
+        self.assertEqual(res_items[1]["blacklisted_rule"], "同关键词")
         self.assertEqual(res_items[2]["status"], "subscribed")
         self.assertEqual(len(bridge.created), 1)
         self.assertFalse(any("600001" in k for k in summary["newly_subscribed_keys"]))
 
-        # 4. API 端点一键屏蔽 & 取消屏蔽 + 配置持久化 + 本地缓存同步更新
+        # 4. API 端点一键屏蔽 & 取消屏蔽 + 配置页保存黑名单后无需重刷即刻在 api_state 生效
         plugin = RankingSubscribe()
         saved_cfgs = []
         plugin.update_config = lambda cfg: saved_cfgs.append(dict(cfg))
+        summary["feeds"][0]["feed_id"] = "tmdb_movie_global"
         plugin.save_data(plugin._DATA_KEY_LATEST, summary)
-        plugin.init_plugin({"enabled": True, "blacklist_keywords": "", "blacklist_hide_cards": True})
+        plugin.init_plugin(
+            {
+                "enabled": True,
+                "enabled_movie_feeds": ["tmdb_movie_global"],
+                "enabled_tv_feeds": [],
+                "enabled_bgm_feeds": [],
+                "bgm_enabled": False,
+                "blacklist_keywords": "",
+                "blacklist_hide_cards": True,
+            }
+        )
         api_paths = {e["path"] for e in plugin.get_api()}
         self.assertIn("/blacklist_add", api_paths)
         self.assertIn("/blacklist_remove", api_paths)
 
+        # 未配置黑名单时，api_state 实时清空老缓存上残留的 blacklisted_rule
+        state_empty = plugin.api_state()
+        st_items_empty = state_empty["data"]["sections"]["movie"][0]["items"]
+        self.assertEqual(st_items_empty[0]["blacklisted_rule"], "")
+        self.assertEqual(st_items_empty[1]["blacklisted_rule"], "")
+
+        # 模拟用户在设置页新增黑名单（针对已入库与未订阅两部片）并保存，不重新刷新榜单，api_state 必须立刻命中
+        plugin.init_plugin(
+            {
+                "enabled": True,
+                "enabled_movie_feeds": ["tmdb_movie_global"],
+                "enabled_tv_feeds": [],
+                "enabled_bgm_feeds": [],
+                "bgm_enabled": False,
+                "blacklist_keywords": "被拉黑\n同关键词",
+                "blacklist_hide_cards": True,
+            }
+        )
+        state_cfg = plugin.api_state()
+        st_items_cfg = state_cfg["data"]["sections"]["movie"][0]["items"]
+        self.assertEqual(st_items_cfg[0]["blacklisted_rule"], "被拉黑")
+        self.assertEqual(st_items_cfg[0]["status"], "filtered")
+        self.assertEqual(st_items_cfg[1]["blacklisted_rule"], "同关键词")
+        self.assertEqual(st_items_cfg[1]["status"], "exists")  # 已入库状态保留，但可被海报墙隐藏
+
+        # 一键屏蔽已订阅卡片（600003）：保留 subscribed 状态，同时写入 blacklisted_rule
         add_resp = plugin.api_blacklist_add({"title": "正常新片", "tmdb_id": "600003"})
         self.assertTrue(add_resp["success"])
         self.assertEqual(add_resp["data"]["rule"], "tmdb:600003 # 正常新片")
-        self.assertEqual(add_resp["data"]["blacklist_count"], 1)
+        self.assertEqual(add_resp["data"]["blacklist_count"], 3)
         self.assertEqual(len(saved_cfgs), 1)
+        latest_mid = plugin.get_data(plugin._DATA_KEY_LATEST)
+        self.assertEqual(latest_mid["feeds"][0]["items"][2]["status"], "subscribed")
+        self.assertEqual(latest_mid["feeds"][0]["items"][2]["blacklisted_rule"], "tmdb:600003 # 正常新片")
 
-        # 未入库/未订阅卡片立即同步标记；已订阅状态卡片（600003 当前是 subscribed）保持 subscribed
-        add_resp2 = plugin.api_blacklist_add({"title": "被拉黑的新片", "tmdb_id": "600001"})
-        self.assertTrue(add_resp2["success"])
-        self.assertEqual(add_resp2["data"]["blacklist_count"], 2)
-
-        rem_resp = plugin.api_blacklist_remove({"rule": "tmdb:600001 # 被拉黑的新片", "title": "被拉黑的新片", "tmdb_id": "600001"})
+        rem_resp = plugin.api_blacklist_remove({"rule": "被拉黑", "title": "被拉黑的新片", "tmdb_id": "600001"})
         self.assertTrue(rem_resp["success"])
-        self.assertEqual(rem_resp["data"]["blacklist_count"], 1)
+        self.assertEqual(rem_resp["data"]["blacklist_count"], 2)
         latest_after = plugin.get_data(plugin._DATA_KEY_LATEST)
         self.assertEqual(latest_after["feeds"][0]["items"][0]["status"], "skipped")
         self.assertEqual(latest_after["feeds"][0]["items"][0]["blacklisted_rule"], "")
 
         state_resp = plugin.api_state()
-        self.assertEqual(state_resp["data"]["blacklist_count"], 1)
+        self.assertEqual(state_resp["data"]["blacklist_count"], 2)
         self.assertTrue(state_resp["data"]["blacklist_hide_cards"])
 
 
