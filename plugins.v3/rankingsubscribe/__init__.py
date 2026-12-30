@@ -7,6 +7,8 @@ import json
 import re
 import threading
 import time
+import asyncio
+import copy
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -32,6 +34,11 @@ except Exception:  # pragma: no cover
     _FastAPIDepends = None  # type: ignore[assignment]
 
 try:
+    from .api_models import PluginApiResponse
+except Exception:  # pragma: no cover
+    PluginApiResponse = None  # type: ignore[assignment,misc]
+
+try:
     from app.api.dependencies.auth import (
         get_current_active_superuser as _HOST_REQUIRE_SUPERUSER,
         get_current_active_user as _HOST_GET_CURRENT_USER,
@@ -40,18 +47,26 @@ except Exception:  # pragma: no cover
     _HOST_REQUIRE_SUPERUSER = None
     _HOST_GET_CURRENT_USER = None
 
+try:
+    from app.api.dependencies.auth import (
+        get_current_active_user_async as _HOST_GET_CURRENT_USER_ASYNC,
+    )
+except Exception:  # pragma: no cover
+    _HOST_GET_CURRENT_USER_ASYNC = None
+
 
 def _noop_current_user() -> Any:
     return None
 
 
 _CURRENT_USER_DEP = _HOST_GET_CURRENT_USER or _noop_current_user
+_CURRENT_USER_ASYNC_DEP = _HOST_GET_CURRENT_USER_ASYNC or _CURRENT_USER_DEP
 
 
 def _unwrap_user_arg(user: Any) -> Any:
     if _FastAPIDepends is not None and isinstance(user, _FastAPIDepends):
         return None
-    if user is _noop_current_user or user is _HOST_GET_CURRENT_USER:
+    if user in (_noop_current_user, _HOST_GET_CURRENT_USER, _HOST_GET_CURRENT_USER_ASYNC):
         return None
     return user
 
@@ -66,7 +81,13 @@ def _is_admin_user(user: Any) -> bool:
     resolved = _unwrap_user_arg(user)
     if resolved is None:
         return False
-    return bool(getattr(resolved, "is_superuser", False))
+    return _auth_is_admin_user(resolved)
+
+
+def _subscription_scope(user: Any) -> Tuple[Optional[str], Optional[str]]:
+    """返回订阅查询范围，普通用户绝不以两个 None 进入全局查询。"""
+    resolved = _unwrap_user_arg(user)
+    return _auth_subscription_scope(resolved)
 
 from app.chain.media import MediaChain
 from app.chain.subscribe import SubscribeChain
@@ -92,6 +113,10 @@ from app.sdk.network import RequestUtils
 from app.sdk.plugin import _PluginBase
 
 from .models import RankingItem, sanitize_log_text
+from .auth_helpers import (
+    is_admin_user as _auth_is_admin_user,
+    subscription_scope as _auth_subscription_scope,
+)
 from .presets import (
     DEFAULT_CRON,
     PRESET_BANGUMI_FEEDS,
@@ -555,7 +580,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe_icon.png"
-    plugin_version = "3.6.6"
+    plugin_version = "3.6.7"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -752,7 +777,7 @@ class RankingSubscribe(_PluginBase):
 
     def get_api(self) -> List[Dict[str, Any]]:
         admin_deps = self._admin_route_dependencies()
-        return [
+        routes = [
             {
                 "path": "/state",
                 "endpoint": self.api_state,
@@ -868,6 +893,10 @@ class RankingSubscribe(_PluginBase):
                 "description": "清空插件保存的历史刷新记录（仅管理员）",
             },
         ]
+        if PluginApiResponse is not None:
+            for route in routes:
+                route["response_model"] = PluginApiResponse
+        return routes
 
     def get_service(self) -> List[Dict[str, Any]]:
         if self._enabled and self._schedule_enabled and self._cron:
@@ -1113,16 +1142,24 @@ class RankingSubscribe(_PluginBase):
         expected_gen: Optional[int] = None,
         run_stop_event: Optional[threading.Event] = None,
     ) -> Dict[str, Any]:
-        if not self._enabled:
+        # 在构建 feeds 前原子锁定代数、停止事件与配置快照，杜绝重载瞬间用旧榜单跑在新代数上的竞态
+        with self._state_lock:
+            gen = self._run_generation if expected_gen is None else expected_gen
+            stop_evt = self._stop_event if run_stop_event is None else run_stop_event
+            enabled_snapshot = self._enabled
+            config_snapshot = copy.deepcopy(self._config)
+        if not enabled_snapshot:
             return {"success": False, "message": "插件未启用"}
-        feeds = [f for f in build_effective_feeds(self._config) if f.enabled]
+        if self._is_generation_stale(gen, stop_evt):
+            return {"success": False, "message": "插件已停止或已重载，任务已取消"}
+        feeds = [f for f in build_effective_feeds(config_snapshot) if f.enabled]
         if not feeds:
             return {"success": True, "message": "未启用任何榜单"}
         return self._execute_feeds(
             feeds,
             send_notify=True,
-            expected_gen=expected_gen,
-            run_stop_event=run_stop_event,
+            expected_gen=gen,
+            run_stop_event=stop_evt,
         )
 
     @staticmethod
@@ -1207,14 +1244,14 @@ class RankingSubscribe(_PluginBase):
         """按当前登录用户身份返回管理权限（仅超级管理员允许执行刷新/订阅/黑名单等写操作）。"""
         return self._resp(True, "ok", {"can_manage": _is_admin_user(current_user)})
 
-    def api_state(
+    async def api_state(
         self,
-        current_user: Any = Depends(_CURRENT_USER_DEP),
+        current_user: Any = Depends(_CURRENT_USER_ASYNC_DEP),
     ) -> Dict[str, Any]:
         feeds = build_effective_feeds(self._config)
         enabled_feeds = [f for f in feeds if f.enabled]
         latest = self.get_data(self._DATA_KEY_LATEST) or {}
-        self._sync_current_library_status(latest)
+        latest = await self._async_sync_current_library_status(latest, current_user)
         history = self.get_data(self._DATA_KEY_HISTORY) or []
         subscription_history = self.get_data(self._DATA_KEY_SUBSCRIPTION_HISTORY) or []
         pending = self.get_data(self._DATA_KEY_PENDING) or []
@@ -1279,18 +1316,27 @@ class RankingSubscribe(_PluginBase):
         }
         return self._resp(True, "ok", data)
 
-    def _sync_current_library_status(self, latest: Dict[str, Any]) -> None:
+    async def _async_sync_current_library_status(
+        self,
+        latest: Dict[str, Any],
+        current_user: Any = None,
+    ) -> Dict[str, Any]:
         """
-        打开页面时通过 MoviePilot V3 官方 Oper 层（MediaServerOper / SubscribeOper）实时校准卡片状态，
-        不直接导入宿主 ORM Model 或操作 SessionFactory。
+        优先调用 MoviePilot V3 官方批量异步 Oper（async_card_items / async_card_subscriptions），
+        以两次轻量 IN 查询完成全部海报状态校准；老宿主缺少批量接口时自动降级为同步 Oper 查询。
         """
+        is_admin = _is_admin_user(current_user)
+        if not is_admin:
+            # latest_summary 是插件全局共享缓存，普通用户只能在隔离副本上校准展示状态。
+            latest = copy.deepcopy(latest)
         feeds_data = latest.get("feeds") or []
         if not feeds_data:
-            return
-        now = time.monotonic()
-        if now - getattr(self, "_last_library_status_check", 0.0) < 15:
-            return
-        self._last_library_status_check = now
+            return latest
+        if is_admin:
+            now = time.monotonic()
+            if now - getattr(self, "_last_library_status_check", 0.0) < 15:
+                return latest
+            self._last_library_status_check = now
 
         try:
             try:
@@ -1300,7 +1346,297 @@ class RankingSubscribe(_PluginBase):
                 from app.db.mediaserver_oper import MediaServerOper
                 from app.db.subscribe_oper import SubscribeOper
         except Exception:
-            return
+            return latest
+
+        media_ids: set = set()
+        fallback_titles: set = set()
+        include_seasons = False
+        has_candidate_items = False
+        for feed in feeds_data:
+            for raw in feed.get("items") or []:
+                if raw.get("status") not in ("exists", "subscribed", "skipped"):
+                    continue
+                has_candidate_items = True
+                is_tv = raw.get("media_type") == "tv"
+                if is_tv:
+                    include_seasons = True
+                for field_name in ("tmdb_id", "douban_id", "bangumi_id"):
+                    val = str(raw.get(field_name) or "").strip()
+                    if val:
+                        media_ids.add(val)
+                if not raw.get("tmdb_id"):
+                    raw_t = str(raw.get("title") or "").strip()
+                    if raw_t:
+                        fallback_titles.add(raw_t)
+                        stripped_t = _strip_season_title(raw_t)
+                        if stripped_t:
+                            fallback_titles.add(stripped_t)
+        if not has_candidate_items or (not media_ids and not fallback_titles):
+            return latest
+
+        ms_oper = MediaServerOper()
+        sub_oper = SubscribeOper()
+        username, owner_identity = _subscription_scope(current_user)
+        if hasattr(ms_oper, "async_card_items") and hasattr(sub_oper, "async_card_subscriptions"):
+            changed = False
+            try:
+                lib_candidates = await ms_oper.async_card_items(
+                    media_ids, fallback_titles, include_seasons
+                ) or []
+                sub_candidates = await sub_oper.async_card_subscriptions(
+                    media_ids,
+                    fallback_titles,
+                    username=username,
+                    owner_identity=owner_identity,
+                ) or []
+                changed = self._apply_card_candidates(feeds_data, lib_candidates, sub_candidates)
+            except Exception as exc:
+                logger.warning(
+                    f"[榜单订阅助手] 批量异步校准媒体库/订阅状态失败：{sanitize_log_text(str(exc))}"
+                )
+                # 批量接口可能存在但因旧宿主签名/数据库实现不兼容而失败，
+                # 仍然尝试同步 Oper 降级，并放到线程池避免阻塞事件循环。
+                if is_admin:
+                    self._last_library_status_check = 0.0
+                latest = await asyncio.to_thread(
+                    self._sync_current_library_status,
+                    latest,
+                    current_user,
+                )
+                return latest
+            if changed and is_admin:
+                try:
+                    self.save_data(self._DATA_KEY_LATEST, latest)
+                except Exception as exc:
+                    logger.warning(
+                        f"[榜单订阅助手] 保存校准后的榜单状态失败：{sanitize_log_text(str(exc))}"
+                    )
+            return latest
+
+        # 兼容未提供批量异步接口的旧版宿主
+        if is_admin:
+            self._last_library_status_check = 0.0
+        latest = await asyncio.to_thread(
+            self._sync_current_library_status,
+            latest,
+            current_user,
+        )
+        return latest
+
+    @staticmethod
+    def _apply_card_candidates(
+        feeds_data: List[Dict[str, Any]],
+        lib_candidates: List[Any],
+        sub_candidates: List[Any],
+    ) -> bool:
+        """将官方批量接口返回的 LibraryCandidate / SubscriptionCandidate 精准回填到各海报卡片。"""
+        def _merge_lib(target_map: Dict[Any, Dict[str, Any]], key: Any, seasons_val: Any) -> None:
+            entry = target_map.setdefault(key, {"seasons": set(), "has_any": True})
+            if isinstance(seasons_val, dict):
+                for sk, sv in seasons_val.items():
+                    if sv:
+                        entry["seasons"].add(str(sk))
+            elif seasons_val:
+                for sk in seasons_val:
+                    entry["seasons"].add(str(sk))
+
+        ms_by_id: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+        ms_by_title: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        ms_by_title_year: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+        ms_title_to_tmdb: Dict[Tuple[str, str], str] = {}
+        for cand in lib_candidates:
+            mtype = getattr(cand, "mtype", None) or getattr(cand, "item_type", None)
+            m_kind = "tv" if str(mtype or "") in ("电视剧", "TV", "tv", "Series") else "movie"
+            m_src = _norm_media_source(getattr(cand, "media_source", None)) or "tmdb"
+            mid_s = str(getattr(cand, "media_id", None) or "").strip()
+            mtitle = getattr(cand, "title", None)
+            myear = str(getattr(cand, "year", None) or "").strip()
+            mseasons = getattr(cand, "seasons", None)
+            if mseasons is None:
+                mseasons = getattr(cand, "seasoninfo", None)
+            if mid_s:
+                _merge_lib(ms_by_id, (m_kind, m_src, mid_s), mseasons)
+            if mtitle:
+                tk_full = str(mtitle).strip().lower()
+                tk_base = _strip_season_title(str(mtitle)).lower()
+                _merge_lib(ms_by_title, (m_kind, tk_full), mseasons)
+                if tk_base != tk_full:
+                    _merge_lib(ms_by_title, (m_kind, tk_base), mseasons)
+                if myear:
+                    _merge_lib(ms_by_title_year, (m_kind, tk_full, myear), mseasons)
+                    if tk_base != tk_full:
+                        _merge_lib(ms_by_title_year, (m_kind, tk_base, myear), mseasons)
+                if m_src == "tmdb" and mid_s.isdigit():
+                    ms_title_to_tmdb[(m_kind, tk_full)] = mid_s
+                    ms_title_to_tmdb.setdefault((m_kind, tk_base), mid_s)
+
+        sub_by_id: Dict[Tuple[str, str, str], set] = {}
+        sub_by_title: Dict[Tuple[str, str], set] = {}
+        sub_by_title_year: Dict[Tuple[str, str, str], set] = {}
+        sub_title_to_tmdb: Dict[Tuple[str, str], str] = {}
+        for sub in sub_candidates:
+            sid_s = str(getattr(sub, "media_id", None) or "").strip()
+            ssource = getattr(sub, "media_source", None)
+            sname = getattr(sub, "title", None) or getattr(sub, "name", None)
+            stype = getattr(sub, "mtype", None) or getattr(sub, "type", None)
+            sseason = getattr(sub, "season", None)
+            syear = str(getattr(sub, "year", None) or "").strip()
+
+            s_kind = "tv" if str(stype or "") in ("电视剧", "TV", "tv") else "movie"
+            s_src = _norm_media_source(ssource) or "tmdb"
+            is_tmdb = s_src == "tmdb" and sid_s.isdigit()
+            try:
+                s_season_int = int(sseason) if (s_kind == "tv" and sseason) else None
+            except (TypeError, ValueError):
+                s_season_int = None
+            if sid_s:
+                sub_by_id.setdefault((s_kind, s_src, sid_s), set()).add(s_season_int)
+            if sname:
+                tk_full = str(sname).strip().lower()
+                tk_base = _strip_season_title(str(sname)).lower()
+                sub_by_title.setdefault((s_kind, tk_full), set()).add(s_season_int)
+                if tk_base != tk_full:
+                    sub_by_title.setdefault((s_kind, tk_base), set()).add(s_season_int)
+                if syear:
+                    sub_by_title_year.setdefault((s_kind, tk_full, syear), set()).add(s_season_int)
+                    if tk_base != tk_full:
+                        sub_by_title_year.setdefault((s_kind, tk_base, syear), set()).add(s_season_int)
+                if is_tmdb:
+                    sub_title_to_tmdb[(s_kind, tk_full)] = sid_s
+                    sub_title_to_tmdb.setdefault((s_kind, tk_base), sid_s)
+
+        def _ms_entry_matches(entry: Optional[Dict[str, Any]], kind: str, target_season: Optional[int]) -> bool:
+            if not entry:
+                return False
+            if kind == "tv" and entry.get("seasons"):
+                if target_season is not None and target_season > 0:
+                    return str(target_season) in entry["seasons"]
+                return bool(entry["seasons"])
+            return bool(entry.get("has_any"))
+
+        def _sub_seasons_match(seasons_set: Optional[set], kind: str, target_season: Optional[int]) -> bool:
+            if not seasons_set:
+                return False
+            if kind != "tv" or target_season is None:
+                return True
+            return (target_season in seasons_set) or (None in seasons_set)
+
+        changed = False
+        for feed in feeds_data:
+            for raw in feed.get("items") or []:
+                cur_status = raw.get("status")
+                if cur_status not in ("exists", "subscribed", "skipped"):
+                    continue
+                kind = "tv" if raw.get("media_type") == "tv" else "movie"
+                type_cn = "电视剧" if kind == "tv" else "电影"
+                try:
+                    target_season = int(raw["season"]) if (kind == "tv" and raw.get("season")) else None
+                except (TypeError, ValueError):
+                    target_season = None
+
+                typed_ids: List[Tuple[str, str]] = []
+                for src_key, field_name in (("tmdb", "tmdb_id"), ("douban", "douban_id"), ("bangumi", "bangumi_id")):
+                    val = str(raw.get(field_name) or "").strip()
+                    if val:
+                        typed_ids.append((src_key, val))
+
+                raw_title = str(raw.get("title") or "").strip()
+                clean_title = _strip_season_title(raw_title) if kind == "tv" else raw_title
+                raw_year = str(raw.get("year") or "").strip()
+                title_full = raw_title.lower()
+                title_base = _strip_season_title(raw_title).lower()
+
+                in_lib = any(
+                    _ms_entry_matches(ms_by_id.get((kind, src, cid)), kind, target_season)
+                    for src, cid in typed_ids
+                )
+                in_sub = any(
+                    _sub_seasons_match(sub_by_id.get((kind, src, cid)), kind, target_season)
+                    for src, cid in typed_ids
+                )
+
+                if not raw.get("tmdb_id"):
+                    if not in_lib and title_full:
+                        if raw_year:
+                            in_lib = (
+                                _ms_entry_matches(ms_by_title_year.get((kind, title_full, raw_year)), kind, target_season)
+                                or _ms_entry_matches(ms_by_title_year.get((kind, title_base, raw_year)), kind, target_season)
+                            )
+                        if not in_lib:
+                            in_lib = (
+                                _ms_entry_matches(ms_by_title.get((kind, title_full)), kind, target_season)
+                                or _ms_entry_matches(ms_by_title.get((kind, title_base)), kind, target_season)
+                            )
+                    if not in_sub and title_full:
+                        if raw_year:
+                            in_sub = (
+                                _sub_seasons_match(sub_by_title_year.get((kind, title_full, raw_year)), kind, target_season)
+                                or _sub_seasons_match(sub_by_title_year.get((kind, title_base, raw_year)), kind, target_season)
+                            )
+                        if not in_sub:
+                            in_sub = (
+                                _sub_seasons_match(sub_by_title.get((kind, title_full)), kind, target_season)
+                                or _sub_seasons_match(sub_by_title.get((kind, title_base)), kind, target_season)
+                            )
+
+                    matched_tmdb = (
+                        sub_title_to_tmdb.get((kind, title_full))
+                        or sub_title_to_tmdb.get((kind, title_base))
+                        or ms_title_to_tmdb.get((kind, title_full))
+                        or ms_title_to_tmdb.get((kind, title_base))
+                        or ""
+                    )
+                    if matched_tmdb and matched_tmdb.isdigit():
+                        raw["tmdb_id"] = matched_tmdb
+                        raw["mp_detail_path"] = (
+                            f"#/media?media_source=themoviedb&media_id={matched_tmdb}"
+                            f"&title={quote(clean_title)}&year={quote(raw_year)}&type={quote(type_cn)}"
+                        )
+                        changed = True
+
+                if in_lib:
+                    new_status, new_reason = "exists", "媒体库已存在"
+                elif in_sub:
+                    new_status, new_reason = "subscribed", "已在订阅列表中"
+                else:
+                    new_status, new_reason = "skipped", "未订阅"
+
+                if cur_status != new_status:
+                    raw["status"] = new_status
+                    raw["reason"] = new_reason
+                    if new_status in ("exists", "subscribed"):
+                        raw["release_gate"] = ""
+                    changed = True
+        return changed
+
+    def _sync_current_library_status(
+        self,
+        latest: Dict[str, Any],
+        current_user: Any = None,
+    ) -> Dict[str, Any]:
+        """
+        打开页面时通过 MoviePilot V3 官方 Oper 层（MediaServerOper / SubscribeOper）实时校准卡片状态，
+        不直接导入宿主 ORM Model 或操作 SessionFactory。
+        """
+        feeds_data = latest.get("feeds") or []
+        if not feeds_data:
+            return latest
+        is_admin = _is_admin_user(current_user)
+        if is_admin:
+            now = time.monotonic()
+            if now - getattr(self, "_last_library_status_check", 0.0) < 15:
+                return latest
+            self._last_library_status_check = now
+
+        try:
+            try:
+                from app.db.oper.mediaserver import MediaServerOper
+                from app.db.oper.subscribe import SubscribeOper
+            except ImportError:
+                from app.db.mediaserver_oper import MediaServerOper
+                from app.db.subscribe_oper import SubscribeOper
+        except Exception:
+            return latest
 
         has_candidate_items = any(
             raw.get("status") in ("exists", "subscribed", "skipped")
@@ -1308,12 +1644,50 @@ class RankingSubscribe(_PluginBase):
             for raw in (feed.get("items") or [])
         )
         if not has_candidate_items:
-            return
+            return latest
 
         changed = False
         try:
             ms_oper = MediaServerOper()
-            sub_rows = SubscribeOper().list() or []
+            sub_oper = SubscribeOper()
+            username, owner_identity = _subscription_scope(current_user)
+            sub_rows = None
+            if username is not None or owner_identity is not None:
+                # 新版/部分旧版支持按主体过滤。旧版签名不一致时再退回 list()，
+                # 随后在内存中按主体过滤，确保普通用户不会看到别人的订阅。
+                try:
+                    sub_rows = sub_oper.list(
+                        username=username,
+                        owner_identity=owner_identity,
+                    )
+                except TypeError:
+                    try:
+                        sub_rows = sub_oper.list(username=username)
+                    except TypeError:
+                        sub_rows = sub_oper.list()
+            else:
+                # 只有明确超级管理员才允许读取全局订阅范围。
+                sub_rows = sub_oper.list()
+            sub_rows = sub_rows or []
+            if username is not None or owner_identity is not None:
+                def _row_matches_scope(row: Any) -> bool:
+                    row_owner = str(
+                        getattr(row, "owner_identity", None)
+                        or getattr(row, "notification_identity", None)
+                        or ""
+                    ).strip()
+                    row_name = str(
+                        getattr(row, "username", None)
+                        or getattr(row, "user_name", None)
+                        or ""
+                    ).strip()
+                    if owner_identity and row_owner:
+                        return row_owner == owner_identity
+                    if username and row_name:
+                        return row_name == username
+                    return False
+
+                sub_rows = [row for row in sub_rows if _row_matches_scope(row)]
 
             sub_by_id: Dict[Tuple[str, str, str], set] = {}
             sub_by_title: Dict[Tuple[str, str], set] = {}
@@ -1503,14 +1877,15 @@ class RankingSubscribe(_PluginBase):
                         changed = True
         except Exception as exc:
             logger.warning(f"[榜单订阅助手] 实时校准媒体库/订阅状态失败：{sanitize_log_text(str(exc))}")
-            return
+            return latest
 
-        if changed:
+        if changed and is_admin:
             # 仅持久化校准后的卡片状态，不覆写最近一次刷新的「本次新增 / 本次已存在」统计数字
             try:
                 self.save_data(self._DATA_KEY_LATEST, latest)
             except Exception as exc:
                 logger.warning(f"[榜单订阅助手] 保存校准后的榜单状态失败：{sanitize_log_text(str(exc))}")
+        return latest
 
     @staticmethod
     def _preset_category(feed: Dict[str, Any]) -> str:

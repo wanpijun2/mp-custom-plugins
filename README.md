@@ -93,6 +93,8 @@ mp-custom-plugins/
 │       └── Config.vue                  # 分数据源与媒体类型配置页 + 运行总览
 ├── plugins.v3/rankingsubscribe/        # MoviePilot V3 插件运行时目录
 │   ├── __init__.py                     # 主插件类、V3 API 与实时媒体库校准
+│   ├── api_models.py                   # 动态 API 统一响应模型
+│   ├── auth_helpers.py                 # 管理员判断与多用户订阅范围
 │   ├── presets.py                      # 78 个预置榜单定义（TMDB / 豆瓣 / 混合 / Bangumi）
 │   ├── models.py                       # 数据模型、去重键与日志脱敏
 │   ├── rss_parser.py                   # RSS/XML 解析器
@@ -100,8 +102,10 @@ mp-custom-plugins/
 │   ├── service.py                      # 4 线程并发识别、跨榜去重、订阅与通知引擎
 │   ├── ui.py                           # 默认配置与海报代理工具
 │   └── dist/                           # 构建后的内容哈希前端联邦产物
-└── tests/
-    └── test_ranking_subscribe.py       # 自动化单元测试（18 项全覆盖）
+├── tests/
+│   ├── test_ranking_subscribe.py       # 自动化单元测试（19 项全覆盖）
+│   └── smoke_plugin_routes.py          # 无容器时的 V3 路由契约烟测
+└── .github/workflows/test.yml          # 单测、编译、烟测与前端构建 CI
 ```
 
 ---
@@ -116,4 +120,7 @@ cd frontend && npm run build
 
 # 2. 运行 Python 单元测试
 cd .. && python -m unittest discover -s tests -v
+
+# 3. 运行无容器路由烟测
+python tests/smoke_plugin_routes.py
 ```

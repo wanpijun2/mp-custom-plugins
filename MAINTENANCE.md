@@ -34,6 +34,8 @@ D:\docker\MP插件 (mp-custom-plugins)
 │       └── Config.vue                      # 分数据源配置页、黑名单管理与胶囊开关
 ├── plugins.v3/rankingsubscribe/            # MoviePilot V3 实际加载的运行时目录
 │   ├── __init__.py                         # 插件入口、V3 API、剧集组桥接、媒体库实时校准
+│   ├── api_models.py                       # 动态 API 统一响应模型
+│   ├── auth_helpers.py                     # 管理员判断与多用户订阅范围
 │   ├── service.py                          # 4 线程并发识别、跨榜去重、黑名单、发行日门控、订阅编排
 │   ├── presets.py                          # 78 个预置榜单定义（TMDB / 豆瓣 / 混合 / BangumiTV）
 │   ├── models.py                           # 数据模型、去重键与日志脱敏工具
@@ -41,8 +43,10 @@ D:\docker\MP插件 (mp-custom-plugins)
 │   ├── bangumi_client.py                   # BangumiTV 官方 API 客户端
 │   ├── ui.py                               # 默认配置字典与豆瓣/Bangumi 海报代理路径
 │   └── dist/                               # 构建后的前端联邦产物（assets/r<hash>/ + federation.json）
-└── tests/
-    └── test_ranking_subscribe.py           # 自动化单元测试（无外部网络依赖，全 Mock 覆盖）
+├── tests/
+│   ├── test_ranking_subscribe.py           # 自动化单元测试（无外部网络依赖，全 Mock 覆盖）
+│   └── smoke_plugin_routes.py              # 无容器时的 V3 路由契约烟测
+└── .github/workflows/test.yml              # 单测、编译、烟测与前端构建 CI
 ```
 
 ---
@@ -62,26 +66,31 @@ D:\docker\MP插件 (mp-custom-plugins)
    - MoviePilot V3 PostgreSQL 的 `MediaServerItem.seasoninfo` 键是**字符串**（如 `{"1": [1..23], "2": [1..21]}`），而部分内存对象 `ExistMediaInfo.seasons` 可能是**整数**键（如 `{1: [...]}`）。
    - `_season_dict_has_season()` 同时兼容 `int` 和 `str` 键；且当明确指定目标 `season`（如第 2 季）时，若 `seasons` 字典中不含该季，**必须判定为未入库**，绝不能回退到 `any(seasons.values())`，否则会导致“S1 已入库时 S2 漏订”。
 
-4. **跨平台 ID 隔离与官方 Oper 层访问（禁止直接依赖宿主 ORM Model）**
-   - `_sync_current_library_status()` 统一通过 MoviePilot V3 官方 Oper 层（`app.db.oper.mediaserver.MediaServerOper.exists()` 与 `app.db.oper.subscribe.SubscribeOper.list()`）查询媒体库与订阅表，不再直接导入 `SessionFactory` 或 `app.db.models.*`。
+4. **跨平台 ID 隔离与官方批量 Oper 层访问（禁止直接依赖宿主 ORM Model）**
+   - `api_state()` 统一通过 MoviePilot V3 官方批量异步 Oper（`app.db.oper.mediaserver.MediaServerOper.async_card_items()` 与 `app.db.oper.subscribe.SubscribeOper.async_card_subscriptions()`）以 2 次轻量 `IN` 查询完成全部海报状态校准（旧宿主自动降级回同步 Oper），不再直接导入 `SessionFactory` 或 `app.db.models.*`。
    - 严格按 `(media_type, media_source, media_id)` 分源比对且剧集同步校验 `season`；标题兜底仅在条目缺少 `tmdb_id` 时触发，避免不同平台纯数字 ID 撞车误判。
 
-5. **TMDB 剧集组（`Episode Group type=6`）自动回退**
+5. **多用户订阅范围与旧宿主降级**
+   - 超级管理员才允许把 `username` 与 `owner_identity` 都设为 `None`，普通用户优先携带 `notification_identity`，再回退用户名。
+   - 批量接口存在但执行失败时继续走同步 Oper 降级，且通过 `asyncio.to_thread()` 执行，不能阻塞 `api_state()` 的事件循环。
+   - 旧宿主不支持带主体参数的 `list()` 时，在内存中再次按主体过滤，防止跨用户显示订阅状态。
+
+6. **TMDB 剧集组（`Episode Group type=6`）自动回退**
    - 部分长篇番剧（如《药屋少女的呢喃》《冰之城墙》）在 TMDB 标准季表将多季合并在 S1，导致直接按 S2/S3 订阅时核心报错「未获取到第 N 季的总集数」。
    - `_MoviePilotV3Bridge.recognize()` 在目标季无集数时会自动筛选 `type == 6` 的 `Seasons` 剧集组重识别，并把 `episode_group` 透传至查重与 `SubscribeChain.add()`。
 
-6. **订阅归属与取消保护**
+7. **订阅归属与取消保护**
    - 创建订阅时固定传 `username=self.plugin_name`（`"榜单订阅助手"`），MoviePilot V3 订阅卡片会自动展示插件专属 3D 图标。
    - 历史已订阅键（`subscribed_keys`）按剧集季号区分（`:sN`），手动取消当前季后定时刷新不再回订，但不会拦截后续新季。
 
-7. **黑名单实时生效与解耦**
+8. **黑名单实时生效与解耦**
    - 自动订阅阶段命中黑名单不创建订阅、不写入取消保护池；
    - `api_state()` 每次打开海报页实时按最新 `blacklist_keywords` 计算 `blacklisted_rule`，设置页保存规则后无需重新刷新榜单即刻生效；已入库/已订阅条目保留其真实状态的同时也会挂载 `blacklisted_rule`，开启「在海报墙隐藏黑名单条目」后可一并隐藏。
 
-8. **顶部统计数字语义**
+9. **顶部统计数字语义**
    - 顶部「本次新增 / 本次已存在」固定记录**最近一次刷新任务**的执行结果，`_sync_current_library_status()` 实时校准卡片状态时**禁止覆写**这两项计数。
 
-9. **汇总通知不带豆瓣外链图**
+10. **汇总通知不带豆瓣外链图**
    - Telegram 等通知渠道拉取豆瓣防盗链 `.webp` 易失败降级打印裸 URL，汇总通知统一保持纯文字 + V3 结构化 `NotificationContent`。
 
 ---
@@ -99,6 +108,7 @@ npm.cmd run build
 ```powershell
 cd D:\docker\MP插件
 I:\AIX\AIX24.0\AIX-24.0\python312\python.exe -m unittest discover -s tests -v
+I:\AIX\AIX24.0\AIX-24.0\python312\python.exe tests\smoke_plugin_routes.py
 ```
 
 ### 3. 更新版本号与变更日志

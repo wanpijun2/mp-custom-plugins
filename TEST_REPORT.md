@@ -1,14 +1,15 @@
 # 榜单订阅助手 - 自动化测试记录
 
-- **最近验证日期**：2026-12-30（对应版本 `v3.6.6`）
+- **最近验证日期**：2026-12-30（对应版本 `v3.6.7`）
 - **测试环境**：Windows 本地离线测试（Python 3.12 `unittest` + Vite 5.4 前端生产构建），全程未修改生产 NAS。
 - **执行命令**：
   ```powershell
   cd D:\docker\MP插件\frontend; npm.cmd run build
   cd D:\docker\MP插件; I:\AIX\AIX24.0\AIX-24.0\python312\python.exe -m unittest discover -s tests -v
+  cd D:\docker\MP插件; I:\AIX\AIX24.0\AIX-24.0\python312\python.exe tests\smoke_plugin_routes.py
   ```
 
-## 测试用例与结果（18/18 全部通过）
+## 测试用例与结果（19/19 全部通过）
 
 | 编号 | 测试场景 | 验证内容 | 结果 |
 | --- | --- | --- | --- |
@@ -28,9 +29,10 @@
 | `test_14` | 停用旧榜缓存清理 | 单榜/全量刷新自动清理已停用榜单的历史残留 | **PASS** |
 | `test_15` | TMDB 剧集组（type=6）回退 | 《药屋少女的呢喃 S3》《冰之城墙 S2》剧集组查重与建订阅 | **PASS** |
 | `test_16` | 订阅黑名单规则、实时匹配与 API | 关键词/空格且/ID/正则/大小写匹配、配置保存即刻生效与一键屏蔽 API | **PASS** |
-| `test_17` | 季键类型、官方 Oper 分源校准与待确认查重 | 兼容 `str`/`int` 季键、通过官方 `MediaServerOper`/`SubscribeOper` 校准 S1/S2/S3 隔离、跨源 ID 防撞车与待确认查重 | **PASS** |
-| `test_18` | 代数停止、自定义 RSS、fail-closed 权限与资源防护 | 代数隔离防重载竞态、全局关闭订阅约束自定义 RSS、权限 fail-closed 拒绝、RSS 体积/实体与 ReDoS 防护 | **PASS** |
+| `test_17` | 季键类型、官方批量 Oper 校准与待确认查重 | 兼容 `str`/`int` 季键、优先调用官方 `async_card_items`/`async_card_subscriptions` 批量校准（2 次查询零 N+1）、跨源 ID 防撞车与待确认查重 | **PASS** |
+| `test_18` | 代数锁快照、自定义 RSS、fail-closed 权限、响应模型与资源防护 | `run_scheduled_sync` 原子锁代数、重载竞态隔离、自定义 RSS 全局约束、权限 fail-closed 403、13 路由 `response_model`、RSS 体积/实体与 ReDoS 防护 | **PASS** |
+| `test_19` | 多用户状态隔离与同步 fallback | 普通用户只在深拷贝视图上校准，不写回全局 `latest_summary`，不占用管理员节流时间戳；批量接口失败后通过线程池进入同步 fallback | **PASS** |
 
 ## 总结
 
-全部 18 组离线自动化测试与 Vue 3 联邦前端生产构建均以 **0 错误**通过。
+全部 19 组离线自动化测试、路由烟测与 Vue 3 联邦前端生产构建均以 **0 错误**通过。

@@ -3,6 +3,8 @@
 覆盖：手动刷新、定时配置、跨榜去重、电影/剧集隔离、BangumiTV API 缓存/待确认、RSS 失败容错、敏感信息脱敏、历史截断与通知生成。
 """
 
+import asyncio
+import copy
 from datetime import date
 import os
 import sys
@@ -461,7 +463,7 @@ class TestRankingSubscribe(unittest.TestCase):
         self.assertEqual(defaults["cron"], "0 8 * * *")
         self.assertEqual(defaults["worker_rss_token"], "")
 
-        state_resp = plugin.api_state()
+        state_resp = asyncio.run(plugin.api_state())
         self.assertTrue(state_resp["success"])
         self.assertIn("sections", state_resp["data"])
 
@@ -1461,7 +1463,7 @@ class TestRankingSubscribe(unittest.TestCase):
         self.assertIn("/blacklist_remove", api_paths)
 
         # 未配置黑名单时，api_state 实时清空老缓存上残留的 blacklisted_rule
-        state_empty = plugin.api_state()
+        state_empty = asyncio.run(plugin.api_state())
         st_items_empty = state_empty["data"]["sections"]["movie"][0]["items"]
         self.assertEqual(st_items_empty[0]["blacklisted_rule"], "")
         self.assertEqual(st_items_empty[1]["blacklisted_rule"], "")
@@ -1478,7 +1480,7 @@ class TestRankingSubscribe(unittest.TestCase):
                 "blacklist_hide_cards": True,
             }
         )
-        state_cfg = plugin.api_state()
+        state_cfg = asyncio.run(plugin.api_state())
         st_items_cfg = state_cfg["data"]["sections"]["movie"][0]["items"]
         self.assertEqual(st_items_cfg[0]["blacklisted_rule"], "被拉黑")
         self.assertEqual(st_items_cfg[0]["status"], "filtered")
@@ -1502,7 +1504,7 @@ class TestRankingSubscribe(unittest.TestCase):
         self.assertEqual(latest_after["feeds"][0]["items"][0]["status"], "skipped")
         self.assertEqual(latest_after["feeds"][0]["items"][0]["blacklisted_rule"], "")
 
-        state_resp = plugin.api_state()
+        state_resp = asyncio.run(plugin.api_state())
         self.assertEqual(state_resp["data"]["blacklist_count"], 2)
         self.assertTrue(state_resp["data"]["blacklist_hide_cards"])
 
@@ -1544,34 +1546,51 @@ class TestRankingSubscribe(unittest.TestCase):
         finally:
             rs_mod.MediaChain = old_mc
 
-        # 2. _sync_current_library_status 通过 MoviePilot V3 官方 Oper 层（MediaServerOper / SubscribeOper）校准
+        # 2. _async_sync_current_library_status 优先走官方批量异步 Oper（仅 2 次批量 IN 查询，零 N+1）
         #    模拟：TMDB 12345 剧集仅 S1 在媒体库、仅 S2 在订阅表；
         #    榜单中有一部 Bangumi ID 恰好也为 12345（无 TMDB ID）的无关番剧，不能撞车误判！
-        class _FakeMediaServerOper:
-            def exists(self, **kwargs):
-                src = kwargs.get("media_source")
-                mid = str(kwargs.get("media_id") or "")
-                season = kwargs.get("season")
-                if src == rs_mod.MediaSource.TMDB and mid == "12345" and season == 1:
-                    return types.SimpleNamespace(
-                        media_source="themoviedb",
-                        media_id="12345",
-                        seasoninfo={"1": [1, 2, 3]},
-                    )
-                return None
+        batch_calls = {"lib": 0, "sub": 0}
 
-        class _FakeSubscribeOper:
-            def list(self, state=None):
+        class _FakeMediaServerOper:
+            async def async_card_items(self, media_ids, titles, include_seasons):
+                batch_calls["lib"] += 1
+                self.assert_ids = set(media_ids)
                 return [
                     types.SimpleNamespace(
-                        media_id="12345",
                         media_source="themoviedb",
-                        name="测试长篇剧",
-                        type="电视剧",
-                        season=2,
+                        media_id="12345",
+                        title="测试长篇剧",
                         year="2024",
+                        mtype="电视剧",
+                        server="emby",
+                        item_id="item-12345",
+                        seasons=frozenset({"1"}),
                     )
                 ]
+
+            def exists(self, **kwargs):
+                raise AssertionError("存在批量异步接口时不应退化为逐条 exists 查询")
+
+        class _FakeSubscribeOper:
+            async def async_card_subscriptions(self, media_ids, titles, *, username, owner_identity):
+                batch_calls["sub"] += 1
+                return [
+                    types.SimpleNamespace(
+                        media_source="themoviedb",
+                        media_id="12345",
+                        title="测试长篇剧",
+                        year="2024",
+                        mtype="电视剧",
+                        season=2,
+                        music_type=None,
+                        episode_group=None,
+                        best_version=0,
+                        best_version_full=0,
+                    )
+                ]
+
+            def list(self, state=None):
+                raise AssertionError("存在批量异步接口时不应退化为全表 list 查询")
 
         fake_db_mod = types.ModuleType("app.db")
         fake_oper_mod = types.ModuleType("app.db.oper")
@@ -1606,8 +1625,12 @@ class TestRankingSubscribe(unittest.TestCase):
                 ],
             }
             plugin._last_library_status_check = 0.0
-            plugin._sync_current_library_status(latest_data)
+            admin_user = types.SimpleNamespace(name="admin", is_superuser=True)
+            latest_data = asyncio.run(
+                plugin._async_sync_current_library_status(latest_data, admin_user)
+            )
             synced_items = latest_data["feeds"][0]["items"]
+            self.assertEqual(batch_calls, {"lib": 1, "sub": 1})
             self.assertEqual(synced_items[0]["status"], "exists")      # S1 在媒体库
             self.assertEqual(synced_items[1]["status"], "subscribed")  # S2 在订阅表
             self.assertEqual(synced_items[2]["status"], "skipped")     # S3 既未入库也未订阅
@@ -1776,15 +1799,49 @@ class TestRankingSubscribe(unittest.TestCase):
         self.assertEqual(plugin.get_data(plugin._DATA_KEY_LATEST)["finished_at"], "old")
         self.assertEqual(len(notify_calls), 0)
 
-        # 3. 权限校验（严格 fail-closed）：None 或普通用户均返回 can_manage=False；宿主依赖缺失时写接口挂载拒绝依赖
+        # 2.5 run_scheduled_sync 入口原子锁定代数：构建 feeds 期间若发生重载，绝不用旧榜单跑在新代数上
+        plugin_sched = RankingSubscribe()
+        plugin_sched.save_data(plugin_sched._DATA_KEY_LATEST, {"finished_at": "old", "feeds": []})
+        plugin_sched.init_plugin(
+            {
+                "enabled": True,
+                "enabled_movie_feeds": ["tmdb_movie_global"],
+                "enabled_tv_feeds": [],
+                "enabled_bgm_feeds": [],
+                "bgm_enabled": False,
+            }
+        )
+        exec_called = []
+        old_build_feeds = rs_mod.build_effective_feeds
+
+        def _reloading_build_feeds(cfg):
+            res = old_build_feeds(cfg)
+            # 模拟构建 feeds 瞬间插件发生重载
+            plugin_sched.init_plugin({"enabled": True, "enabled_movie_feeds": [], "bgm_enabled": False})
+            return res
+
+        try:
+            rs_mod.build_effective_feeds = _reloading_build_feeds
+            plugin_sched._build_service = lambda release_cache=None, stop_event=None: exec_called.append(True)
+            sched_res = plugin_sched.run_scheduled_sync()
+            self.assertFalse(sched_res["success"])
+            self.assertEqual(exec_called, [])
+        finally:
+            rs_mod.build_effective_feeds = old_build_feeds
+
+        # 3. 权限校验（严格 fail-closed）+ 全路由 Pydantic response_model 声明
         admin_user = types.SimpleNamespace(is_superuser=True)
         normal_user = types.SimpleNamespace(is_superuser=False)
         self.assertTrue(plugin.api_permissions(current_user=admin_user)["data"]["can_manage"])
         self.assertFalse(plugin.api_permissions(current_user=normal_user)["data"]["can_manage"])
         self.assertFalse(plugin.api_permissions(current_user=None)["data"]["can_manage"])
-        self.assertTrue(plugin.api_state(current_user=admin_user)["data"]["can_manage"])
-        self.assertFalse(plugin.api_state(current_user=normal_user)["data"]["can_manage"])
-        self.assertFalse(plugin.api_state(current_user=None)["data"]["can_manage"])
+        self.assertTrue(asyncio.run(plugin.api_state(current_user=admin_user))["data"]["can_manage"])
+        self.assertFalse(asyncio.run(plugin.api_state(current_user=normal_user))["data"]["can_manage"])
+        self.assertFalse(asyncio.run(plugin.api_state(current_user=None))["data"]["can_manage"])
+
+        if rs_mod.PluginApiResponse is not None:
+            for entry in plugin.get_api():
+                self.assertIs(entry.get("response_model"), rs_mod.PluginApiResponse)
 
         old_req_super = rs_mod._HOST_REQUIRE_SUPERUSER
         try:
@@ -1837,6 +1894,117 @@ class TestRankingSubscribe(unittest.TestCase):
         evil_item = RankingItem(title="a" * 32 + "!", media_type="movie")
         self.assertIsNone(match_blacklist_item(evil_item, ["regex:(a+)+$"]))
         self.assertIsNone(match_blacklist_item(evil_item, ["regex:" + ("a" * 260)]))
+
+    def test_19_scoped_status_sync_fallback_and_async_boundary(self):
+        import rankingsubscribe as rs_mod
+
+        user = types.SimpleNamespace(
+            name="alice",
+            notification_identity="notify:alice",
+            is_superuser=False,
+        )
+        admin = types.SimpleNamespace(name="admin", notification_identity="notify:admin", is_superuser=True)
+        self.assertEqual(rs_mod._subscription_scope(admin), (None, None))
+        self.assertEqual(rs_mod._subscription_scope(user), ("alice", "notify:alice"))
+        self.assertNotEqual(rs_mod._subscription_scope(None), (None, None))
+
+        calls = {"list": [], "thread": 0}
+
+        class _FailingMediaServerOper:
+            async def async_card_items(self, *args, **kwargs):
+                raise RuntimeError("模拟批量接口不兼容")
+
+            def exists(self, **kwargs):
+                return False
+
+        class _ScopedSubscribeOper:
+            async def async_card_subscriptions(self, *args, **kwargs):
+                raise RuntimeError("模拟批量接口不兼容")
+
+            def list(self, **kwargs):
+                calls["list"].append(kwargs)
+                return [
+                    types.SimpleNamespace(
+                        media_id="80001",
+                        media_source="themoviedb",
+                        name="同名片",
+                        type="电影",
+                        season=None,
+                        username="bob",
+                        owner_identity="notify:bob",
+                    ),
+                    types.SimpleNamespace(
+                        media_id="80001",
+                        media_source="themoviedb",
+                        name="同名片",
+                        type="电影",
+                        season=None,
+                        username="alice",
+                        owner_identity="notify:alice",
+                    ),
+                ]
+
+        fake_db_mod = types.ModuleType("app.db")
+        fake_oper_mod = types.ModuleType("app.db.oper")
+        fake_ms_oper_mod = types.ModuleType("app.db.oper.mediaserver")
+        fake_ms_oper_mod.MediaServerOper = _FailingMediaServerOper
+        fake_sub_oper_mod = types.ModuleType("app.db.oper.subscribe")
+        fake_sub_oper_mod.SubscribeOper = _ScopedSubscribeOper
+        saved_modules = {
+            name: sys.modules.get(name)
+            for name in ("app.db", "app.db.oper", "app.db.oper.mediaserver", "app.db.oper.subscribe")
+        }
+        old_to_thread = rs_mod.asyncio.to_thread
+
+        async def _tracked_to_thread(func, *args, **kwargs):
+            calls["thread"] += 1
+            return await old_to_thread(func, *args, **kwargs)
+
+        try:
+            sys.modules["app.db"] = fake_db_mod
+            sys.modules["app.db.oper"] = fake_oper_mod
+            sys.modules["app.db.oper.mediaserver"] = fake_ms_oper_mod
+            sys.modules["app.db.oper.subscribe"] = fake_sub_oper_mod
+            rs_mod.asyncio.to_thread = _tracked_to_thread
+
+            plugin = RankingSubscribe()
+            latest = {
+                "feeds": [{"items": [{
+                    "title": "同名片",
+                    "year": "2026",
+                    "media_type": "movie",
+                    "tmdb_id": "80001",
+                    "status": "skipped",
+                }]}]
+            }
+            plugin._last_library_status_check = 0.0
+            global_latest_before = copy.deepcopy(latest)
+            plugin.save_data(plugin._DATA_KEY_LATEST, global_latest_before)
+            plugin._last_library_status_check = 0.0
+            latest = asyncio.run(plugin._async_sync_current_library_status(latest, user))
+            self.assertEqual(calls["thread"], 1)
+            self.assertEqual(calls["list"], [{"username": "alice", "owner_identity": "notify:alice"}])
+            self.assertEqual(latest["feeds"][0]["items"][0]["status"], "subscribed")
+            self.assertEqual(plugin.get_data(plugin._DATA_KEY_LATEST), global_latest_before)
+            self.assertEqual(plugin._last_library_status_check, 0.0)
+        finally:
+            rs_mod.asyncio.to_thread = old_to_thread
+            for name, previous in saved_modules.items():
+                if previous is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = previous
+
+        plugin2 = RankingSubscribe()
+        captured = {}
+
+        async def _capture(latest, current_user):
+            captured["user"] = current_user
+            return latest
+
+        plugin2._async_sync_current_library_status = _capture
+        asyncio.run(plugin2.api_state(user))
+        self.assertIs(captured["user"], user)
 
 
 if __name__ == "__main__":
