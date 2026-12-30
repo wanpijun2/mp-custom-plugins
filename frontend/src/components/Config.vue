@@ -6,8 +6,8 @@
         <p class="rsc-sub">配置 RSS Worker 域名、私人令牌、定时计划与各数据源启用的榜单</p>
       </div>
       <div class="rsc-header-ops">
-        <button class="rsc-btn rsc-btn--ghost" @click="emit('switch')">返回海报页</button>
-        <button class="rsc-btn rsc-btn--icon" @click="emit('close')">✕</button>
+        <button type="button" class="rsc-btn rsc-btn--ghost" @click="emit('switch')">返回海报页</button>
+        <button type="button" class="rsc-btn rsc-btn--icon" @click="emit('close')">✕</button>
       </div>
     </div>
 
@@ -18,6 +18,7 @@
           <button
             v-for="t in generalTabs"
             :key="t.key"
+            type="button"
             class="rsc-nav-item"
             :class="{ 'is-active': tab === t.key }"
             @click="switchTab(t.key)"
@@ -38,6 +39,7 @@
           <button
             v-for="t in sourceTabs"
             :key="t.key"
+            type="button"
             class="rsc-nav-item"
             :class="[`rsc-nav-item--${t.key}`, { 'is-active': tab === t.key }]"
             @click="switchTab(t.key)"
@@ -69,6 +71,7 @@
           <div v-if="isSourceListTab" class="rsc-cat-bar-row">
             <div class="rsc-cat-pills">
               <button
+                type="button"
                 class="rsc-cat-pill rsc-cat-pill--all"
                 :class="{ 'is-active': activeCategory === 'all' }"
                 @click="selectCategory('all')"
@@ -78,6 +81,7 @@
               <button
                 v-for="cat in currentSourceCategories"
                 :key="cat.key"
+                type="button"
                 class="rsc-cat-pill"
                 :class="[`rsc-cat-pill--${cat.key}`, { 'is-active': activeCategory === cat.key }]"
                 @click="selectCategory(cat.key)"
@@ -300,12 +304,44 @@
 
             <div class="rsc-field rsc-col-2">
               <label>RSS Worker 基础地址（填写自建域名）</label>
-              <input v-model.trim="form.worker_base_url" type="text" placeholder="https://your-tmdb-rss.workers.dev" />
+              <input
+                v-model.trim="form.worker_base_url"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                data-bwignore="true"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-form-type="other"
+                placeholder="https://your-tmdb-rss.workers.dev"
+              />
             </div>
 
             <div class="rsc-field">
               <label>Worker RSS 令牌（私人模式填 RSS_TOKEN，公开留空）</label>
-              <input v-model.trim="form.worker_rss_token" type="password" placeholder="对应 Worker 机密 RSS_TOKEN" />
+              <div class="rsc-secret-wrap">
+                <input
+                  v-model.trim="form.worker_rss_token"
+                  type="text"
+                  class="rsc-secret-input"
+                  :class="{ 'is-masked': !showWorkerToken }"
+                  autocomplete="off"
+                  spellcheck="false"
+                  data-bwignore="true"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-form-type="other"
+                  placeholder="对应 Worker 机密 RSS_TOKEN"
+                />
+                <button
+                  type="button"
+                  class="rsc-secret-toggle"
+                  :title="showWorkerToken ? '隐藏令牌' : '显示令牌'"
+                  @click="showWorkerToken = !showWorkerToken"
+                >
+                  {{ showWorkerToken ? '隐藏' : '显示' }}
+                </button>
+              </div>
             </div>
 
             <div class="rsc-field">
@@ -367,6 +403,10 @@
                 v-model.trim="blacklistDraft"
                 type="text"
                 class="rsc-bl-input"
+                autocomplete="off"
+                data-bwignore="true"
+                data-1p-ignore="true"
+                data-lpignore="true"
                 placeholder="输入片名、关键词（空格表且条件）或 tmdb:12345，回车添加…"
                 @keydown.enter.prevent="addBlacklistDraft"
               />
@@ -534,11 +574,43 @@
               </label>
               <div class="rsc-field">
                 <label>Bangumi API 地址</label>
-                <input v-model.trim="form.bgm_api_base" type="text" placeholder="https://api.bgm.tv" />
+                <input
+                  v-model.trim="form.bgm_api_base"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  data-bwignore="true"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-form-type="other"
+                  placeholder="https://api.bgm.tv"
+                />
               </div>
               <div class="rsc-field">
                 <label>Bangumi Access Token（可选）</label>
-                <input v-model.trim="form.bgm_access_token" type="password" placeholder="可选，留空也可访问公开榜单" />
+                <div class="rsc-secret-wrap">
+                  <input
+                    v-model.trim="form.bgm_access_token"
+                    type="text"
+                    class="rsc-secret-input"
+                    :class="{ 'is-masked': !showBgmToken }"
+                    autocomplete="off"
+                    spellcheck="false"
+                    data-bwignore="true"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-form-type="other"
+                    placeholder="可选，留空也可访问公开榜单"
+                  />
+                  <button
+                    type="button"
+                    class="rsc-secret-toggle"
+                    :title="showBgmToken ? '隐藏令牌' : '显示令牌'"
+                    @click="showBgmToken = !showBgmToken"
+                  >
+                    {{ showBgmToken ? '隐藏' : '显示' }}
+                  </button>
+                </div>
               </div>
               <div class="rsc-field">
                 <label>每榜条数上限</label>
@@ -599,8 +671,8 @@
         </div>
 
         <div class="rsc-footer">
-          <button class="rsc-btn rsc-btn--ghost" @click="emit('close')">取消</button>
-          <button class="rsc-btn rsc-btn--primary" @click="handleSave">保存配置</button>
+          <button type="button" class="rsc-btn rsc-btn--ghost" @click="emit('close')">取消</button>
+          <button type="button" class="rsc-btn rsc-btn--primary" @click="handleSave">保存配置</button>
         </div>
       </main>
     </div>
@@ -749,6 +821,8 @@ const form = reactive({
 const blacklistDraft = ref('')
 const BLACKLIST_COLLAPSE_LIMIT = 12
 const blacklistExpanded = ref(false)
+const showWorkerToken = ref(false)
+const showBgmToken = ref(false)
 
 const blacklistRuleItems = computed(() => {
   const lines = String(form.blacklist_keywords || '').split(/\r?\n/)
@@ -1512,6 +1586,35 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 .rsc-field input:focus,
 .rsc-field select:focus,
 .rsc-field textarea:focus { border-color: var(--rs-primary); }
+
+.rsc-secret-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.rsc-secret-input {
+  width: 100%;
+  padding-right: 52px !important;
+}
+.rsc-secret-input.is-masked {
+  -webkit-text-security: disc;
+}
+.rsc-secret-toggle {
+  position: absolute;
+  right: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--rs-muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.rsc-secret-toggle:hover {
+  color: var(--rs-fg);
+  background: var(--rs-soft);
+}
 
 .rsc-footer {
   display: flex;

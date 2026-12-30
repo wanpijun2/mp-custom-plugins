@@ -32,6 +32,7 @@
       <div class="rs-header-actions">
         <button
           v-if="activeTab === 'overview'"
+          type="button"
           class="rs-btn rs-btn--ghost rs-btn--compact"
           :title="overviewCollapsed ? '展开顶部焦点与日历' : '收起顶部概览，专注海报墙'"
           @click="toggleOverviewCollapsed"
@@ -40,6 +41,7 @@
         </button>
         <button
           v-if="state.can_manage"
+          type="button"
           class="rs-btn rs-btn--primary"
           :disabled="busy || state.refreshing"
           @click="triggerRefresh('refresh_all')"
@@ -48,6 +50,7 @@
         </button>
         <button
           v-if="state.can_manage && state.stats.failed_count > 0"
+          type="button"
           class="rs-btn rs-btn--warn"
           :disabled="busy || state.refreshing"
           @click="triggerRefresh('retry_failed')"
@@ -56,6 +59,7 @@
         </button>
         <button
           v-if="state.can_manage && show_switch && !appPage"
+          type="button"
           class="rs-btn rs-btn--ghost"
           title="插件设置"
           @click="emit('switch')"
@@ -64,6 +68,7 @@
         </button>
         <button
           v-if="!appPage"
+          type="button"
           class="rs-btn rs-btn--icon"
           title="关闭"
           @click="emit('close')"
@@ -79,6 +84,7 @@
         <button
           v-for="tab in tabs"
           :key="tab.key"
+          type="button"
           class="rs-tab"
           :class="{
             'is-active': activeTab === tab.key,
@@ -96,6 +102,7 @@
           <button
             v-for="src in sourceFilters"
             :key="src.key"
+            type="button"
             class="rs-pill"
             :class="[`rs-pill--${src.key}`, { 'is-active': activeSource === src.key }]"
             @click="activeSource = src.key"
@@ -109,6 +116,11 @@
             v-model.trim="searchQuery"
             type="search"
             class="rs-search"
+            autocomplete="off"
+            data-bwignore="true"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-form-type="other"
             placeholder="搜索片名 / 年份…"
           />
         </div>
@@ -130,7 +142,7 @@
       <!-- 未配置 Worker 提示 -->
       <div v-if="!state.worker_configured && activeTab !== 'bangumi' && activeTab !== 'history'" class="rs-banner">
         <span>尚未配置 RSS Worker 域名，TMDB / 豆瓣榜单将无法抓取。</span>
-        <button v-if="state.can_manage && show_switch && !appPage" class="rs-btn rs-btn--sm rs-btn--primary" @click="emit('switch')">
+        <button v-if="state.can_manage && show_switch && !appPage" type="button" class="rs-btn rs-btn--sm rs-btn--primary" @click="emit('switch')">
           前往设置
         </button>
       </div>
@@ -250,7 +262,7 @@
               <div class="rs-dashboard-title">最近订阅</div>
               <div class="rs-dashboard-sub">点击条目直达媒体详情</div>
             </div>
-            <button class="rs-link-btn" @click="activeTab = 'history'">查看全部</button>
+            <button type="button" class="rs-link-btn" @click="activeTab = 'history'">查看全部</button>
           </div>
           <div v-if="!state.subscription_history.length" class="rs-dashboard-empty">完成首次新增订阅后，这里会显示订阅条目。</div>
           <div v-else class="rs-subscription-list">
@@ -283,13 +295,14 @@
             <div class="rs-section-actions">
               <button
                 v-if="state.can_manage"
+                type="button"
                 class="rs-btn rs-btn--sm rs-btn--ghost"
                 :disabled="busy || state.refreshing"
                 @click.stop="triggerRefresh('refresh_section', { section: sec.key })"
               >
                 刷新本区
               </button>
-              <button class="rs-section-toggle" :aria-label="collapsedSections[sec.key] ? '展开分区' : '折叠分区'" @click.stop="toggleSection(sec.key)">
+              <button type="button" class="rs-section-toggle" :aria-label="collapsedSections[sec.key] ? '展开分区' : '折叠分区'" @click.stop="toggleSection(sec.key)">
                 {{ collapsedSections[sec.key] ? '⌄' : '⌃' }}
               </button>
             </div>
@@ -313,6 +326,7 @@
               <div class="rs-feed-ops">
                 <button
                   v-if="feed.filteredItems.length > 10"
+                  type="button"
                   class="rs-link-btn"
                   @click="toggleExpand(feed.id)"
                 >
@@ -320,6 +334,7 @@
                 </button>
                 <button
                   v-if="state.can_manage"
+                  type="button"
                   class="rs-link-btn"
                   :disabled="busy || state.refreshing"
                   @click="triggerRefresh('refresh_feed', { feed_id: feed.id })"
@@ -407,11 +422,12 @@
 
                     <!-- 悬停操作层 -->
                     <div class="rs-hover-overlay" @click.stop>
-                      <button class="rs-ov-btn rs-ov-btn--detail" @click="openDetail(item)">
+                      <button type="button" class="rs-ov-btn rs-ov-btn--detail" @click="openDetail(item)">
                         详情
                       </button>
                       <button
                         v-if="state.can_manage && item.status !== 'subscribed' && item.status !== 'exists'"
+                        type="button"
                         class="rs-ov-btn rs-ov-btn--sub"
                         :disabled="subscribingKey === itemKey(item)"
                         @click="subscribeCard(item)"
@@ -466,10 +482,10 @@
                 </div>
               </div>
               <div v-if="state.can_manage" class="rs-pending-ops">
-                <button class="rs-btn rs-btn--sm rs-btn--primary" @click="handlePending('confirm_pending', entry.primary_key)">
+                <button type="button" class="rs-btn rs-btn--sm rs-btn--primary" @click="handlePending('confirm_pending', entry.primary_key)">
                   确认订阅
                 </button>
-                <button class="rs-btn rs-btn--sm rs-btn--ghost" @click="handlePending('dismiss_pending', entry.primary_key)">
+                <button type="button" class="rs-btn rs-btn--sm rs-btn--ghost" @click="handlePending('dismiss_pending', entry.primary_key)">
                   忽略
                 </button>
               </div>
@@ -489,6 +505,7 @@
             </div>
             <button
               v-if="state.can_manage && (state.history.length || state.subscription_history.length)"
+              type="button"
               class="rs-btn rs-btn--sm rs-btn--ghost"
               @click="clearHistory"
             >
@@ -504,6 +521,7 @@
             <button
               v-for="(item, i) in state.subscription_history"
               :key="`${item.primary_key || item.title}-${item.subscribed_at || i}`"
+              type="button"
               class="rs-history-item"
               @click="openDetail(item)"
             >
