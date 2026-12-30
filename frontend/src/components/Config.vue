@@ -383,21 +383,31 @@
                     {{ blacklistRuleItems.length }} 条
                   </span>
                 </div>
-                <button
-                  v-if="blacklistRuleItems.length > 0"
-                  type="button"
-                  class="rsc-cat-clear"
-                  @click="clearBlacklistRules"
-                >
-                  清空全部
-                </button>
+                <div class="rsc-bl-card-ops">
+                  <button
+                    v-if="blacklistRuleItems.length > BLACKLIST_COLLAPSE_LIMIT"
+                    type="button"
+                    class="rsc-bl-toggle"
+                    @click="blacklistExpanded = !blacklistExpanded"
+                  >
+                    {{ blacklistExpanded ? '收起' : `展开全部 (${blacklistRuleItems.length})` }}
+                  </button>
+                  <button
+                    v-if="blacklistRuleItems.length > 0"
+                    type="button"
+                    class="rsc-cat-clear"
+                    @click="clearBlacklistRules"
+                  >
+                    清空全部
+                  </button>
+                </div>
               </div>
 
               <div v-if="!blacklistRuleItems.length" class="rsc-bl-empty">
                 当前暂无黑名单规则。可在上方输入片名/关键词添加，或在海报墙卡片右上角直接点「屏蔽」。
               </div>
               <div v-else class="rsc-bl-tags">
-                <span v-for="entry in blacklistRuleItems" :key="entry.raw" class="rsc-bl-tag" :title="entry.raw">
+                <span v-for="entry in visibleBlacklistRuleItems" :key="entry.raw" class="rsc-bl-tag" :title="entry.raw">
                   <span class="rsc-bl-tag-main">{{ entry.label }}</span>
                   <small v-if="entry.sub" class="rsc-bl-tag-sub">{{ entry.sub }}</small>
                   <button
@@ -409,6 +419,14 @@
                     ✕
                   </button>
                 </span>
+                <button
+                  v-if="hiddenBlacklistCount > 0"
+                  type="button"
+                  class="rsc-bl-more"
+                  @click="blacklistExpanded = true"
+                >
+                  +{{ hiddenBlacklistCount }} 条，展开全部
+                </button>
               </div>
             </section>
 
@@ -729,6 +747,8 @@ const form = reactive({
 })
 
 const blacklistDraft = ref('')
+const BLACKLIST_COLLAPSE_LIMIT = 12
+const blacklistExpanded = ref(false)
 
 const blacklistRuleItems = computed(() => {
   const lines = String(form.blacklist_keywords || '').split(/\r?\n/)
@@ -754,6 +774,17 @@ const blacklistRuleItems = computed(() => {
     out.push({ raw, label, sub, key })
   }
   return out
+})
+
+const visibleBlacklistRuleItems = computed(() => {
+  if (blacklistExpanded.value || blacklistRuleItems.value.length <= BLACKLIST_COLLAPSE_LIMIT) {
+    return blacklistRuleItems.value
+  }
+  return blacklistRuleItems.value.slice(0, BLACKLIST_COLLAPSE_LIMIT)
+})
+
+const hiddenBlacklistCount = computed(() => {
+  return Math.max(0, blacklistRuleItems.value.length - visibleBlacklistRuleItems.value.length)
 })
 
 function addBlacklistDraft() {
@@ -1732,6 +1763,35 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 .rsc-bl-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 .rsc-bl-card-title { display: flex; align-items: center; gap: 8px; }
 .rsc-bl-card-title strong { font-size: 13px; font-weight: 700; }
+.rsc-bl-card-ops { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+.rsc-bl-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--rs-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+.rsc-bl-toggle:hover { background: color-mix(in srgb, var(--rs-primary) 10%, transparent); }
+.rsc-bl-more {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px dashed color-mix(in srgb, var(--rs-primary) 42%, var(--rs-border));
+  background: color-mix(in srgb, var(--rs-primary) 7%, var(--rs-bg));
+  color: var(--rs-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.rsc-bl-more:hover {
+  background: color-mix(in srgb, var(--rs-primary) 13%, var(--rs-bg));
+  border-color: var(--rs-primary);
+}
 .rsc-bl-empty { font-size: 12px; color: var(--rs-muted); padding: 6px 0 2px; }
 .rsc-bl-tags { display: flex; flex-wrap: wrap; gap: 7px; }
 .rsc-bl-tag {
