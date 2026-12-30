@@ -39,6 +39,7 @@
           {{ overviewCollapsed ? '展开概览' : '收起概览' }}
         </button>
         <button
+          v-if="state.can_manage"
           class="rs-btn rs-btn--primary"
           :disabled="busy || state.refreshing"
           @click="triggerRefresh('refresh_all')"
@@ -46,7 +47,7 @@
           {{ state.refreshing ? '刷新中…' : '全部刷新' }}
         </button>
         <button
-          v-if="state.stats.failed_count > 0"
+          v-if="state.can_manage && state.stats.failed_count > 0"
           class="rs-btn rs-btn--warn"
           :disabled="busy || state.refreshing"
           @click="triggerRefresh('retry_failed')"
@@ -54,7 +55,7 @@
           重试失败
         </button>
         <button
-          v-if="show_switch && !appPage"
+          v-if="state.can_manage && show_switch && !appPage"
           class="rs-btn rs-btn--ghost"
           title="插件设置"
           @click="emit('switch')"
@@ -129,7 +130,7 @@
       <!-- 未配置 Worker 提示 -->
       <div v-if="!state.worker_configured && activeTab !== 'bangumi' && activeTab !== 'history'" class="rs-banner">
         <span>尚未配置 RSS Worker 域名，TMDB / 豆瓣榜单将无法抓取。</span>
-        <button v-if="show_switch && !appPage" class="rs-btn rs-btn--sm rs-btn--primary" @click="emit('switch')">
+        <button v-if="state.can_manage && show_switch && !appPage" class="rs-btn rs-btn--sm rs-btn--primary" @click="emit('switch')">
           前往设置
         </button>
       </div>
@@ -209,7 +210,7 @@
                   {{ selectedCalendarLabel }} · <b class="rs-text-ok">+{{ selectedCalendarNewCount }}</b> / 已存在 {{ selectedCalendarExistsCount }}
                 </span>
                 <button
-                  v-if="selectedCalendarFailedCount"
+                  v-if="state.can_manage && selectedCalendarFailedCount"
                   type="button"
                   class="rs-btn rs-btn--sm rs-btn--warn"
                   :disabled="busy || state.refreshing"
@@ -281,6 +282,7 @@
             </div>
             <div class="rs-section-actions">
               <button
+                v-if="state.can_manage"
                 class="rs-btn rs-btn--sm rs-btn--ghost"
                 :disabled="busy || state.refreshing"
                 @click.stop="triggerRefresh('refresh_section', { section: sec.key })"
@@ -317,6 +319,7 @@
                   {{ expandedFeeds[feed.id] ? '收起' : `查看全部 (${feed.filteredItems.length})` }}
                 </button>
                 <button
+                  v-if="state.can_manage"
                   class="rs-link-btn"
                   :disabled="busy || state.refreshing"
                   @click="triggerRefresh('refresh_feed', { feed_id: feed.id })"
@@ -369,6 +372,7 @@
 
                     <!-- 悬停右上角：一键屏蔽 / 取消屏蔽 -->
                     <button
+                      v-if="state.can_manage"
                       type="button"
                       class="rs-block-btn"
                       :class="{ 'is-blocked': !!item.blacklisted_rule }"
@@ -407,14 +411,14 @@
                         详情
                       </button>
                       <button
-                        v-if="item.status !== 'subscribed' && item.status !== 'exists'"
+                        v-if="state.can_manage && item.status !== 'subscribed' && item.status !== 'exists'"
                         class="rs-ov-btn rs-ov-btn--sub"
                         :disabled="subscribingKey === itemKey(item)"
                         @click="subscribeCard(item)"
                       >
                         {{ subscribingKey === itemKey(item) ? '订阅中…' : '+ 订阅' }}
                       </button>
-                      <span v-else class="rs-ov-done" :class="{ 'rs-ov-done--exists': item.status === 'exists' }">
+                      <span v-else-if="item.status === 'subscribed' || item.status === 'exists'" class="rs-ov-done" :class="{ 'rs-ov-done--exists': item.status === 'exists' }">
                         {{ item.status === 'exists' ? '已入库' : '已订阅' }}
                       </span>
                     </div>
@@ -461,7 +465,7 @@
                   </template>
                 </div>
               </div>
-              <div class="rs-pending-ops">
+              <div v-if="state.can_manage" class="rs-pending-ops">
                 <button class="rs-btn rs-btn--sm rs-btn--primary" @click="handlePending('confirm_pending', entry.primary_key)">
                   确认订阅
                 </button>
@@ -484,7 +488,7 @@
             <span class="rs-section-count">{{ state.subscription_history.length }} 项</span>
             </div>
             <button
-              v-if="state.history.length || state.subscription_history.length"
+              v-if="state.can_manage && (state.history.length || state.subscription_history.length)"
               class="rs-btn rs-btn--sm rs-btn--ghost"
               @click="clearHistory"
             >
@@ -572,6 +576,7 @@ let toastTimer = null
 let pollTimer = null
 
 const state = reactive({
+  can_manage: true,
   refreshing: false,
   enabled: true,
   auto_subscribe: false,
@@ -729,6 +734,7 @@ async function fetchState(silent = false) {
     const res = await props.api.get('plugin/RankingSubscribe/state')
     const d = unwrapData(res)
     if (d && d.sections) {
+      state.can_manage = d.can_manage !== false
       state.refreshing = !!d.refreshing
       state.enabled = !!d.enabled
       state.auto_subscribe = !!d.auto_subscribe

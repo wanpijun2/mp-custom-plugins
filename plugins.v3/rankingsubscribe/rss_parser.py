@@ -20,6 +20,11 @@ from .models import (
 )
 
 
+MAX_RSS_BYTES = 5 * 1024 * 1024  # 5 MB 单次 RSS 响应上限
+MAX_RSS_ITEMS = 500  # 单次解析最大条目上限
+_XML_UNSAFE_DECL_RE = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+
+
 def validate_rss_url(url: str) -> Tuple[bool, str]:
     """校验 RSS URL 合法性"""
     if not url or not url.strip():
@@ -220,8 +225,14 @@ def parse_rss_xml(xml_text: str, feed: FeedConfig) -> Tuple[List[RankingItem], s
     if not xml_text or not xml_text.strip():
         return [], "RSS 返回内容为空"
 
+    stripped = xml_text.strip()
+    if len(stripped.encode("utf-8", errors="ignore")) > MAX_RSS_BYTES:
+        return [], f"RSS 内容超过大小限制（>{MAX_RSS_BYTES // (1024 * 1024)} MB）"
+    if _XML_UNSAFE_DECL_RE.search(stripped[:4096]):
+        return [], "RSS 包含不安全的 XML 实体或 DOCTYPE 声明，已拒绝解析"
+
     try:
-        root = ET.fromstring(xml_text.strip())
+        root = ET.fromstring(stripped)
     except ET.ParseError as exc:
         return [], f"XML 解析失败：{sanitize_log_text(str(exc))}"
 
@@ -239,6 +250,8 @@ def parse_rss_xml(xml_text: str, feed: FeedConfig) -> Tuple[List[RankingItem], s
         items_nodes = [c for c in root if _local_tag(c.tag) == "entry"]
     else:
         items_nodes = [c for c in root.iter() if _local_tag(c.tag) in ("item", "entry")]
+
+    items_nodes = items_nodes[:MAX_RSS_ITEMS]
 
     parsed_items: List[RankingItem] = []
     for node in items_nodes:

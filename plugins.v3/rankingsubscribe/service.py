@@ -163,10 +163,12 @@ def build_effective_feeds(config: Dict[str, Any]) -> List[FeedConfig]:
             )
         )
 
-    # 解析用户自定义 RSS 列表（支持多行：`名称|类型(movie/tv)|来源(tmdb/douban/custom)|URL|数量|订阅(1/0)` 或 JSON）
+    # 解析用户自定义 RSS 列表（支持多行：`名称|类型(movie/tv)|来源(tmdb/douban/custom)|URL|数量|订阅(1/0)`）
     for idx, custom in enumerate(parse_custom_feeds(config.get("custom_feeds_text") or "")):
         if only_movie and custom.media_type == "tv":
             custom.enabled = False
+        # 全局关闭「允许自动订阅」时，自定义 RSS 同样只展示不自动创建订阅
+        custom.subscribe = bool(auto_sub_default and custom.subscribe)
         custom.id = custom.id or f"custom_{idx + 1}"
         feeds.append(custom)
 
@@ -387,6 +389,17 @@ _ID_RULE_RE = re.compile(
     r"^(tmdb|douban|bgm|bangumi|imdb)\s*[:：]\s*([A-Za-z0-9_-]+)(?:\s+#.*)?$",
     re.IGNORECASE,
 )
+MAX_BLACKLIST_REGEX_LEN = 200
+_UNSAFE_NESTED_QUANTIFIER_RE = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*[+*{]")
+
+
+def _is_safe_blacklist_regex(pattern: str) -> bool:
+    """限制黑名单正则长度并拦截典型嵌套量词（防 ReDoS 卡死刷新线程）。"""
+    if not pattern or len(pattern) > MAX_BLACKLIST_REGEX_LEN:
+        return False
+    if _UNSAFE_NESTED_QUANTIFIER_RE.search(pattern):
+        return False
+    return True
 
 
 def parse_blacklist_rules(raw_text: str) -> List[str]:
@@ -484,7 +497,7 @@ def match_blacklist_item(item: RankingItem, rules: Iterable[str]) -> Optional[st
 
         if rule.lower().startswith("regex:"):
             pattern = rule[6:].strip()
-            if pattern:
+            if pattern and _is_safe_blacklist_regex(pattern):
                 flags = 0 if case_sensitive else re.IGNORECASE
                 try:
                     if re.search(pattern, haystack, flags):
@@ -492,6 +505,8 @@ def match_blacklist_item(item: RankingItem, rules: Iterable[str]) -> Optional[st
                     continue
                 except re.error:
                     rule = pattern
+            elif pattern:
+                rule = pattern
 
         target_text = haystack if case_sensitive else haystack_lower
         tokens = [tok for tok in re.split(r"\s+", rule) if tok]
@@ -588,6 +603,7 @@ class RankingSyncService:
         release_cache: Optional[Dict[str, Dict[str, Any]]] = None,
         tmdb_release_fetcher: Optional[Callable[[str], Optional[Dict[str, Any]]]] = None,
         today_fn: Optional[Callable[[], date]] = None,
+        stop_event: Optional[threading.Event] = None,
     ):
         self.config = config
         self.bridge = bridge
@@ -601,12 +617,16 @@ class RankingSyncService:
         self._release_cache_lock = threading.Lock()
         self.tmdb_release_fetcher = tmdb_release_fetcher
         self.today_fn = today_fn
+        self.stop_event = stop_event
         self.bgm_client = BangumiClient(
             api_base=config.get("bgm_api_base") or DEFAULT_BANGUMI_API_BASE,
             access_token=config.get("bgm_access_token") or "",
             http_request=http_request,
             timeout=int(config.get("request_timeout") or 15),
         )
+
+    def _is_stopped(self) -> bool:
+        return bool(self.stop_event is not None and self.stop_event.is_set())
 
     def _log(self, level: str, msg: str) -> None:
         safe = sanitize_log_text(msg)
@@ -645,6 +665,9 @@ class RankingSyncService:
         failed_items: List[Dict[str, Any]] = []
 
         for feed in feeds:
+            if self._is_stopped():
+                self._log("info", "收到插件停止信号，已中止剩余榜单刷新任务")
+                break
             t_start = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             masked = (
                 f"{self.bgm_client.api_base} ({feed.bgm_kind})"
@@ -708,6 +731,8 @@ class RankingSyncService:
                 )
 
                 for idx, item in enumerate(raw_items):
+                    if self._is_stopped():
+                        break
                     self._process_single_item(
                         item=item,
                         feed=feed,
@@ -761,6 +786,7 @@ class RankingSyncService:
             "failed_items": failed_items,
             "newly_subscribed_keys": newly_sub_keys,
             "newly_subscribed_items": newly_sub_items,
+            "aborted": self._is_stopped(),
         }
         return summary
 
@@ -792,9 +818,11 @@ class RankingSyncService:
 
         def _worker(pair: Tuple[int, RankingItem]) -> Tuple[int, Optional[Dict[str, Any]]]:
             idx, it = pair
+            if self._is_stopped():
+                return idx, None
             try:
                 rec = self.bridge.recognize(it)
-                if rec and rec.get("media_type") == "movie" and rec.get("tmdb_id"):
+                if not self._is_stopped() and rec and rec.get("media_type") == "movie" and rec.get("tmdb_id"):
                     self._fetch_movie_release_info(str(rec["tmdb_id"]))
                 return idx, rec
             except Exception as exc:

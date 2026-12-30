@@ -1,25 +1,36 @@
 # 榜单订阅助手 - 自动化测试记录
 
-- **测试时间**：2026-12-24
-- **测试环境**：Windows 本地离线测试（Python 3.13.14，`py_compile` + `unittest`），全程未修改生产 NAS。
+- **最近验证日期**：2026-12-30（对应版本 `v3.6.5`）
+- **测试环境**：Windows 本地离线测试（Python 3.12 `unittest` + Vite 5.4 前端生产构建），全程未修改生产 NAS。
 - **执行命令**：
   ```powershell
-  I:\AIX\AIX24.0\AIX-24.0\python312\python.exe -m py_compile plugins.v3\rankingsubscribe\*.py
-  I:\AIX\AIX24.0\AIX-24.0\python312\python.exe tests\test_ranking_subscribe.py
+  cd D:\docker\MP插件\frontend; npm.cmd run build
+  cd D:\docker\MP插件; I:\AIX\AIX24.0\AIX-24.0\python312\python.exe -m unittest discover -s tests -v
   ```
 
-## 测试用例与结果（7/7 全部通过）
+## 测试用例与结果（18/18 全部通过）
 
 | 编号 | 测试场景 | 验证内容 | 结果 |
 | --- | --- | --- | --- |
-| `test_01` | 敏感信息脱敏 | URL 中的 `token`/`api_key` 与日志中的 `token`/`password` 均自动替换为 `***`，非敏感参数如 `limit=10` 保留 | **PASS** |
-| `test_02` | TMDB 电影 & 剧集 RSS 解析 | 解析 `sample_tmdb_movie.xml` 与 `sample_tmdb_tv.xml`；正确识别 `tmdb_id`、年份、评分、人数、剧集季号（`S02`/`S01`）与在播/完结状态 | **PASS** |
-| `test_03` | 跨榜去重与防重复订阅 | 同时启用 TMDB 电影榜与豆瓣电影榜：《沙丘2》仅创建 1 次订阅，豆瓣榜自动标记「来自多个榜单」并记录全部来源；低分测试片被过滤；二次刷新全部识别为已存在，新增为 0 | **PASS** |
-| `test_04` | RSS 失败容错与单榜隔离 | 模拟 HTTP 503 故障榜 + XML 损坏榜 + 正常剧集榜：前 2 个榜记录可读错误，第 3 个剧集榜继续正常执行并创建 2 条剧集订阅 | **PASS** |
-| `test_05` | BangumiTV API、缓存与待确认池 | 模拟 `/calendar` 与 `/v0/search/subjects`：正常番剧（tv）与动画电影（movie）分别进入对应类型订阅；低置信度条目自动转入 `pending_confirm` 不误建订阅；二次拉取命中内存缓存不重复发 HTTP 请求 | **PASS** |
-| `test_06` | 30 次历史上限、汇总通知与首页 UI | 连续写入 35 次记录自动截断保留最新 30 次；汇总通知格式与需求文档第 11 节一致；首页 `build_page()` 正确生成 3 个可折叠分区（电影 / 剧集动漫综艺 / BangumiTV） | **PASS** |
-| `test_07` | 插件生命周期、Cron 定时与管理员 API | 验证 `RankingSubscribe.init_plugin()`、`auth_level == 1`、`get_service()` 注册 Cron 定时服务、`get_api()` 暴露全部 7 个管理端点、`get_form()` 与 `get_page()` 正常返回 | **PASS** |
+| `test_01` | 敏感信息脱敏 | URL 中 `token`/`api_key` 与日志敏感字段自动替换为 `***` | **PASS** |
+| `test_02` | TMDB 电影 & 剧集 RSS 解析 | 解析电影/剧集 RSS，提取 `tmdb_id`、年份、评分、人数、季号与播映状态 | **PASS** |
+| `test_03` | 跨榜去重与过滤 | 多榜同片合并来源不重复订阅；评分过滤；二次刷新新增为 0 | **PASS** |
+| `test_04` | RSS 失败容错与单榜隔离 | 503/损坏 XML 榜单独立报错，不影响其余榜单继续执行 | **PASS** |
+| `test_05` | BangumiTV API、缓存与待确认 | `/calendar` 与搜索接口解析、低置信度入待确认池、缓存命中 | **PASS** |
+| `test_06` | 历史上限、汇总通知与 UI 构建 | 历史截断保留 30 条、汇总通知格式与默认表单配置 | **PASS** |
+| `test_07` | 插件生命周期、Cron 与 API 路由 | `init_plugin`、`auth_level == 1`、`get_service` 与全部 13 个 V3 API 端点 | **PASS** |
+| `test_08` | 清单一致性与内容哈希联邦 | `package.v3.json`、`plugin_version` 与 `dist/federation.json` 哈希目录一致 | **PASS** |
+| `test_09` | 媒体库与订阅状态分离 | 区分蓝色「已入库」与绿色「已订阅」 | **PASS** |
+| `test_10` | 取消订阅不自动回订 | 手动取消当前季不再回订，不拦截后续新季 | **PASS** |
+| `test_11` | 多榜海报继承与 V3 富通知 | 跨榜去重继承海报/TMDB 元数据，汇总通知纯文字无外链图 | **PASS** |
+| `test_12` | `/permissions` 与电影发行日门控 | 数字/蓝光提前窗口、院线兜底等待、报错 fail-open 与缓存裁剪 | **PASS** |
+| `test_13` | 混合榜解析与豆瓣封面兜底 | 双源评分/中文票数/RFC2822 日期解析及纯豆瓣无图兜底补图 | **PASS** |
+| `test_14` | 停用旧榜缓存清理 | 单榜/全量刷新自动清理已停用榜单的历史残留 | **PASS** |
+| `test_15` | TMDB 剧集组（type=6）回退 | 《药屋少女的呢喃 S3》《冰之城墙 S2》剧集组查重与建订阅 | **PASS** |
+| `test_16` | 订阅黑名单规则、实时匹配与 API | 关键词/空格且/ID/正则/大小写匹配、配置保存即刻生效与一键屏蔽 API | **PASS** |
+| `test_17` | 季键类型、分源校准与待确认查重 | 兼容 `str`/`int` 季键、S1/S2/S3 隔离、跨源 ID 防撞车与待确认查重 | **PASS** |
+| `test_18` | 停止信号、自定义 RSS、权限与资源防护 | `stop_service` 中止线程、全局关闭订阅约束自定义 RSS、普通用户权限拦截、定向 SQL 过滤、RSS 体积/实体与 ReDoS 防护 | **PASS** |
 
 ## 总结
 
-全部 7 组自动化测试与所有 `.py` 文件的语法编译检查均以 **0 错误**通过，满足需求文档第 13 节验收标准与第 14 节全部交付项要求。
+全部 18 组离线自动化测试与 Vue 3 联邦前端生产构建均以 **0 错误**通过。

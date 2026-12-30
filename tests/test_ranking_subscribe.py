@@ -1704,6 +1704,120 @@ class TestRankingSubscribe(unittest.TestCase):
         finally:
             rs_mod._MoviePilotV3Bridge = old_bridge_cls
 
+    def test_18_stop_service_custom_rss_auth_and_resource_limits(self):
+        import threading
+        import rankingsubscribe as rs_mod
+        from rankingsubscribe.rss_parser import MAX_RSS_BYTES
+
+        # 1. 全局关闭 auto_subscribe 时，自定义 RSS 同样必须为 subscribe=False
+        feeds_off = build_effective_feeds(
+            {
+                "auto_subscribe": False,
+                "custom_feeds_text": "我的自建榜|movie|tmdb|https://example.com/rss.xml|10|1",
+                "enabled_movie_feeds": [],
+                "enabled_tv_feeds": [],
+                "enabled_bgm_feeds": [],
+                "bgm_enabled": False,
+            }
+        )
+        custom_off = [f for f in feeds_off if f.id.startswith("custom_")]
+        self.assertEqual(len(custom_off), 1)
+        self.assertFalse(custom_off[0].subscribe)
+
+        feeds_on = build_effective_feeds(
+            {
+                "auto_subscribe": True,
+                "custom_feeds_text": "允许订|movie|tmdb|https://example.com/a.xml|10|1\n仅展示|movie|tmdb|https://example.com/b.xml|10|0",
+                "enabled_movie_feeds": [],
+                "enabled_tv_feeds": [],
+                "enabled_bgm_feeds": [],
+                "bgm_enabled": False,
+            }
+        )
+        custom_on = [f for f in feeds_on if f.id.startswith("custom_")]
+        self.assertTrue(custom_on[0].subscribe)
+        self.assertFalse(custom_on[1].subscribe)
+
+        # 2. stop_service() 优雅中止后台同步线程，不写入中断任务的缓存或发送通知
+        started_evt = threading.Event()
+        plugin = RankingSubscribe()
+        plugin.save_data(plugin._DATA_KEY_LATEST, {"finished_at": "old", "feeds": []})
+        plugin.init_plugin({"enabled": True, "notify": True, "bgm_enabled": False})
+        notify_calls = []
+        plugin.post_message = lambda **kw: notify_calls.append(kw)
+
+        class _SlowSvc:
+            release_cache_dirty = False
+            release_cache = {}
+
+            def __init__(self, stop_event):
+                self._stop_event = stop_event
+
+            def run_feeds(self, target_feeds, **kwargs):
+                started_evt.set()
+                self._stop_event.wait(timeout=2.0)
+                return {
+                    "finished_at": "new-aborted",
+                    "feeds": [],
+                    "aborted": self._stop_event.is_set(),
+                }
+
+        plugin._build_service = lambda release_cache=None: _SlowSvc(plugin._stop_event)
+        fake_feed = FeedConfig(
+            id="f_stop", name="测试榜", section="movie", source="tmdb", media_type="movie",
+            url="https://demo.workers.dev/movie", enabled=True, subscribe=False,
+        )
+        resp = plugin._trigger_async_feeds([fake_feed], send_notify=True, label="测试")
+        self.assertTrue(resp["success"])
+        self.assertTrue(started_evt.wait(timeout=2.0))
+        plugin.stop_service()
+        self.assertTrue(plugin._stop_event.is_set())
+        self.assertEqual(plugin.get_data(plugin._DATA_KEY_LATEST)["finished_at"], "old")
+        self.assertEqual(len(notify_calls), 0)
+
+        # 3. 权限校验：/permissions 与 /state 按登录用户区分管理员与普通用户；宿主存在超级管理员依赖时挂载到全部写接口
+        admin_user = types.SimpleNamespace(is_superuser=True)
+        normal_user = types.SimpleNamespace(is_superuser=False)
+        self.assertTrue(plugin.api_permissions(current_user=admin_user)["data"]["can_manage"])
+        self.assertFalse(plugin.api_permissions(current_user=normal_user)["data"]["can_manage"])
+        self.assertTrue(plugin.api_state(current_user=admin_user)["data"]["can_manage"])
+        self.assertFalse(plugin.api_state(current_user=normal_user)["data"]["can_manage"])
+
+        old_req_super = rs_mod._HOST_REQUIRE_SUPERUSER
+        try:
+            rs_mod._HOST_REQUIRE_SUPERUSER = lambda: None
+            api_list = plugin.get_api()
+            readonly_paths = {"/state", "/permissions", "/presets"}
+            for entry in api_list:
+                if entry["path"] in readonly_paths:
+                    self.assertNotIn("dependencies", entry)
+                else:
+                    self.assertTrue(entry.get("dependencies"), f"{entry['path']} 缺少管理员权限依赖")
+        finally:
+            rs_mod._HOST_REQUIRE_SUPERUSER = old_req_super
+
+        # 4. RSS XML 安全防护（超大小 / DOCTYPE / ENTITY 拦截）与黑名单正则 ReDoS 防护
+        dummy_feed = FeedConfig(
+            id="f_sec", name="安全测试", section="movie", source="tmdb", media_type="movie",
+            url="https://demo.workers.dev/sec",
+        )
+        items_dtd, err_dtd = parse_rss_xml(
+            '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe "bar">]><rss><channel></channel></rss>',
+            dummy_feed,
+        )
+        self.assertEqual(items_dtd, [])
+        self.assertIn("实体或 DOCTYPE", err_dtd)
+
+        oversized = "<rss><channel>" + ("a" * (MAX_RSS_BYTES + 64)) + "</channel></rss>"
+        items_big, err_big = parse_rss_xml(oversized, dummy_feed)
+        self.assertEqual(items_big, [])
+        self.assertIn("大小限制", err_big)
+
+        # 嵌套量词灾难正则与超长正则被安全降级，不会阻塞匹配
+        evil_item = RankingItem(title="a" * 32 + "!", media_type="movie")
+        self.assertIsNone(match_blacklist_item(evil_item, ["regex:(a+)+$"]))
+        self.assertIsNone(match_blacklist_item(evil_item, ["regex:" + ("a" * 260)]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

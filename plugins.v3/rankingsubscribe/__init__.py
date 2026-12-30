@@ -14,10 +14,53 @@ from urllib.parse import quote
 
 from apscheduler.triggers.cron import CronTrigger
 try:
-    from fastapi import Body
+    from fastapi import Body, Depends, HTTPException
+    from fastapi.params import Depends as _FastAPIDepends
 except Exception:  # pragma: no cover
     def Body(default: Any = None, **kwargs: Any) -> Any:
         return default
+
+    def Depends(dependency: Any = None, **kwargs: Any) -> Any:
+        return dependency
+
+    class HTTPException(Exception):  # type: ignore[no-redef]
+        def __init__(self, status_code: int = 403, detail: str = ""):
+            super().__init__(detail)
+            self.status_code = status_code
+            self.detail = detail
+
+    _FastAPIDepends = None  # type: ignore[assignment]
+
+try:
+    from app.api.dependencies.auth import (
+        get_current_active_superuser as _HOST_REQUIRE_SUPERUSER,
+        get_current_active_user as _HOST_GET_CURRENT_USER,
+    )
+except Exception:  # pragma: no cover
+    _HOST_REQUIRE_SUPERUSER = None
+    _HOST_GET_CURRENT_USER = None
+
+
+def _noop_current_user() -> Any:
+    return None
+
+
+_CURRENT_USER_DEP = _HOST_GET_CURRENT_USER or _noop_current_user
+
+
+def _unwrap_user_arg(user: Any) -> Any:
+    if _FastAPIDepends is not None and isinstance(user, _FastAPIDepends):
+        return None
+    if user is _noop_current_user or user is _HOST_GET_CURRENT_USER:
+        return None
+    return user
+
+
+def _is_admin_user(user: Any) -> bool:
+    resolved = _unwrap_user_arg(user)
+    if resolved is None:
+        return True
+    return bool(getattr(resolved, "is_superuser", False))
 
 from app.chain.media import MediaChain
 from app.chain.subscribe import SubscribeChain
@@ -506,7 +549,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe_icon.png"
-    plugin_version = "3.6.4"
+    plugin_version = "3.6.5"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -529,9 +572,21 @@ class RankingSubscribe(_PluginBase):
         self._cron: str = DEFAULT_CRON
         self._notify: bool = True
         self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._bg_threads_lock = threading.Lock()
+        self._bg_threads: List[threading.Thread] = []
+
+    def _spawn_bg_thread(self, target: Any, name: str = "RankingSubscribe-Sync") -> threading.Thread:
+        t = threading.Thread(target=target, name=name, daemon=True)
+        with self._bg_threads_lock:
+            self._bg_threads = [th for th in self._bg_threads if th.is_alive()]
+            self._bg_threads.append(t)
+        t.start()
+        return t
 
     def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
         try:
+            self._stop_event.clear()
             _, defaults = build_form()
             merged = dict(defaults)
             if isinstance(config, dict):
@@ -544,7 +599,7 @@ class RankingSubscribe(_PluginBase):
             # 首次启用且尚无缓存，或上次刷新存在失败项（如刚补填 RSS_TOKEN），后台自动拉取一次
             prev_latest = self.get_data(self._DATA_KEY_LATEST) or {}
             if self._enabled and (not prev_latest or prev_latest.get("failed_count", 0) > 0):
-                threading.Thread(target=self.run_scheduled_sync, daemon=True).start()
+                self._spawn_bg_thread(self.run_scheduled_sync, name="RankingSubscribe-InitSync")
         except Exception as exc:
             logger.error(f"[榜单订阅助手] 初始化配置失败（已安全降级禁用）：{sanitize_log_text(str(exc))}")
             self._enabled = False
@@ -662,7 +717,15 @@ class RankingSubscribe(_PluginBase):
     def get_command() -> List[Dict[str, Any]]:
         return []
 
+    @staticmethod
+    def _admin_route_dependencies() -> List[Any]:
+        """在真实 MoviePilot V3 宿主中为写操作接口挂载超级管理员校验依赖。"""
+        if _HOST_REQUIRE_SUPERUSER is not None:
+            return [Depends(_HOST_REQUIRE_SUPERUSER)]
+        return []
+
     def get_api(self) -> List[Dict[str, Any]]:
+        admin_deps = self._admin_route_dependencies()
         return [
             {
                 "path": "/state",
@@ -678,7 +741,7 @@ class RankingSubscribe(_PluginBase):
                 "methods": ["GET"],
                 "auth": "bear",
                 "summary": "获取插件页面权限",
-                "description": "供 MoviePilot V3 发现栏页面检查当前用户管理权限",
+                "description": "供 MoviePilot V3 发现栏页面按当前登录用户检查管理权限",
             },
             {
                 "path": "/presets",
@@ -693,80 +756,90 @@ class RankingSubscribe(_PluginBase):
                 "endpoint": self.api_subscribe_item,
                 "methods": ["POST"],
                 "auth": "bear",
+                "dependencies": admin_deps,
                 "summary": "单张海报一键订阅",
-                "description": "在榜单海报卡片上直接为指定条目创建 MoviePilot 订阅",
+                "description": "在榜单海报卡片上直接为指定条目创建 MoviePilot 订阅（仅管理员）",
             },
             {
                 "path": "/blacklist_add",
                 "endpoint": self.api_blacklist_add,
                 "methods": ["POST"],
                 "auth": "bear",
+                "dependencies": admin_deps,
                 "summary": "一键加入订阅黑名单",
-                "description": "将指定影片或规则加入订阅黑名单，后续刷新不再自动订阅",
+                "description": "将指定影片或规则加入订阅黑名单，后续刷新不再自动订阅（仅管理员）",
             },
             {
                 "path": "/blacklist_remove",
                 "endpoint": self.api_blacklist_remove,
                 "methods": ["POST"],
                 "auth": "bear",
+                "dependencies": admin_deps,
                 "summary": "从订阅黑名单移除",
-                "description": "将指定影片或规则移出订阅黑名单",
+                "description": "将指定影片或规则移出订阅黑名单（仅管理员）",
             },
             {
                 "path": "/refresh_all",
                 "endpoint": self.api_refresh_all,
                 "methods": ["POST"],
                 "auth": "bear",
+                "dependencies": admin_deps,
                 "summary": "一键刷新全部已启用榜单",
-                "description": "管理员触发刷新全部电影、剧集与 BangumiTV 榜单",
+                "description": "管理员触发刷新全部电影、剧集与 BangumiTV 榜单（仅管理员）",
             },
             {
                 "path": "/refresh_section",
                 "endpoint": self.api_refresh_section,
                 "methods": ["POST"],
                 "auth": "bear",
+                "dependencies": admin_deps,
                 "summary": "刷新指定分区榜单",
-                "description": "按 section（movie/tv/bangumi）刷新对应区域",
+                "description": "按 section（movie/tv/bangumi）刷新对应区域（仅管理员）",
             },
             {
                 "path": "/refresh_feed",
                 "endpoint": self.api_refresh_feed,
                 "methods": ["POST"],
                 "auth": "bear",
+                "dependencies": admin_deps,
                 "summary": "刷新单个榜单",
-                "description": "按 feed_id 立即刷新单个榜单",
+                "description": "按 feed_id 立即刷新单个榜单（仅管理员）",
             },
             {
                 "path": "/retry_failed",
                 "endpoint": self.api_retry_failed,
                 "methods": ["POST"],
                 "auth": "bear",
+                "dependencies": admin_deps,
                 "summary": "重试最近一次失败项",
-                "description": "对最近刷新中失败的榜单或条目重新执行识别与订阅",
+                "description": "对最近刷新中失败的榜单或条目重新执行识别与订阅（仅管理员）",
             },
             {
                 "path": "/confirm_pending",
                 "endpoint": self.api_confirm_pending,
                 "methods": ["POST"],
                 "auth": "bear",
+                "dependencies": admin_deps,
                 "summary": "手动确认 Bangumi 待确认项并订阅",
-                "description": "根据 primary_key 确认并创建订阅",
+                "description": "根据 primary_key 确认并创建订阅（仅管理员）",
             },
             {
                 "path": "/dismiss_pending",
                 "endpoint": self.api_dismiss_pending,
                 "methods": ["POST"],
                 "auth": "bear",
+                "dependencies": admin_deps,
                 "summary": "忽略待确认项",
-                "description": "从待确认列表中移除指定条目",
+                "description": "从待确认列表中移除指定条目（仅管理员）",
             },
             {
                 "path": "/clear_history",
                 "endpoint": self.api_clear_history,
                 "methods": ["POST"],
                 "auth": "bear",
+                "dependencies": admin_deps,
                 "summary": "清空刷新记录",
-                "description": "清空插件保存的历史刷新记录",
+                "description": "清空插件保存的历史刷新记录（仅管理员）",
             },
         ]
 
@@ -795,7 +868,15 @@ class RankingSubscribe(_PluginBase):
         return None
 
     def stop_service(self) -> None:
-        pass
+        """插件停用或重载时通知后台同步线程优雅退出并等待短暂收尾。"""
+        self._stop_event.set()
+        with self._bg_threads_lock:
+            threads = list(self._bg_threads)
+            self._bg_threads.clear()
+        current = threading.current_thread()
+        for th in threads:
+            if th is not current and th.is_alive():
+                th.join(timeout=3.0)
 
     # ---------- 内部执行逻辑 ----------
 
@@ -852,6 +933,7 @@ class RankingSubscribe(_PluginBase):
             logger=logger,
             release_cache=release_cache,
             tmdb_release_fetcher=tmdb_release_fetcher if tmdb_api_key else None,
+            stop_event=self._stop_event,
         )
 
     def _load_subscribed_keys(self) -> List[str]:
@@ -886,6 +968,8 @@ class RankingSubscribe(_PluginBase):
         self.save_data(self._DATA_KEY_SUBSCRIBED_KEYS, existing[-2000:])
 
     def _execute_feeds(self, target_feeds, send_notify: bool = True) -> Dict[str, Any]:
+        if self._stop_event.is_set():
+            return {"success": False, "message": "插件已停止，任务已取消"}
         if not self._lock.acquire(blocking=False):
             return {"success": False, "message": "已有刷新任务正在执行，请稍后再试"}
         try:
@@ -898,6 +982,9 @@ class RankingSubscribe(_PluginBase):
                 existing_pending=existing_pending,
                 previously_subscribed_keys=prev_sub_keys,
             )
+            if self._stop_event.is_set() or summary.get("aborted"):
+                logger.info("[榜单订阅助手] 插件已停用或重载，放弃写入中断任务的缓存与通知")
+                return {"success": False, "message": "插件已停止，刷新任务已中止"}
             self._record_subscribed_keys(summary.get("newly_subscribed_keys") or [])
             if service.release_cache_dirty:
                 self.save_data(
@@ -995,13 +1082,15 @@ class RankingSubscribe(_PluginBase):
 
     def _trigger_async_feeds(self, feeds: List[Any], send_notify: bool, label: str) -> Dict[str, Any]:
         """后台线程执行刷新，接口立即返回，避免前端等待超时误报「刷新失败」。"""
+        if self._stop_event.is_set():
+            return self._resp(False, "插件当前已停止，无法触发刷新")
         if self._lock.locked():
             return self._resp(True, "已有刷新任务正在后台运行，请稍候重新打开查看")
 
         def _worker():
             self._execute_feeds(feeds, send_notify=send_notify)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        self._spawn_bg_thread(_worker, name="RankingSubscribe-ManualSync")
         return self._resp(True, f"已在后台开始刷新{label}（共 {len(feeds)} 个榜单），请稍候重新打开查看")
 
     # ---------- 管理员 API 端点 ----------
@@ -1051,11 +1140,17 @@ class RankingSubscribe(_PluginBase):
                     item["reason"] = ""
         return item
 
-    def api_permissions(self) -> Dict[str, Any]:
-        """响应 MoviePilot V3 发现页权限检查，避免切换至「发现 → 榜单订阅」时出现 404 Not Found 弹窗。"""
-        return self._resp(True, "ok", {"can_manage": True})
+    def api_permissions(
+        self,
+        current_user: Any = Depends(_CURRENT_USER_DEP),
+    ) -> Dict[str, Any]:
+        """按当前登录用户身份返回管理权限（仅超级管理员允许执行刷新/订阅/黑名单等写操作）。"""
+        return self._resp(True, "ok", {"can_manage": _is_admin_user(current_user)})
 
-    def api_state(self) -> Dict[str, Any]:
+    def api_state(
+        self,
+        current_user: Any = Depends(_CURRENT_USER_DEP),
+    ) -> Dict[str, Any]:
         feeds = build_effective_feeds(self._config)
         enabled_feeds = [f for f in feeds if f.enabled]
         latest = self.get_data(self._DATA_KEY_LATEST) or {}
@@ -1100,6 +1195,7 @@ class RankingSubscribe(_PluginBase):
             )
 
         data = {
+            "can_manage": _is_admin_user(current_user),
             "refreshing": self._lock.locked(),
             "enabled": self._enabled,
             "auto_subscribe": bool(self._config.get("auto_subscribe", False)),
@@ -1141,6 +1237,29 @@ class RankingSubscribe(_PluginBase):
             return
 
         changed = False
+        # 先收集当前页面需要校准的 ID 与（仅缺 tmdb_id 时的）标题集合，避免大媒体库全表扫描
+        query_ids: set = set()
+        query_titles: set = set()
+        has_candidate_items = False
+        for feed in feeds_data:
+            for raw in feed.get("items") or []:
+                if raw.get("status") not in ("exists", "subscribed", "skipped"):
+                    continue
+                has_candidate_items = True
+                for field_name in ("tmdb_id", "douban_id", "bangumi_id"):
+                    val = str(raw.get(field_name) or "").strip()
+                    if val:
+                        query_ids.add(val)
+                if not raw.get("tmdb_id"):
+                    raw_t = str(raw.get("title") or "").strip()
+                    if raw_t:
+                        query_titles.add(raw_t)
+                        stripped_t = _strip_season_title(raw_t)
+                        if stripped_t:
+                            query_titles.add(stripped_t)
+        if not has_candidate_items or (not query_ids and not query_titles):
+            return
+
         try:
             with SessionFactory() as db:
                 ms_cols = [
@@ -1157,7 +1276,22 @@ class RankingSubscribe(_PluginBase):
                     ms_cols.append(MediaServerItem.seasoninfo)
                 if has_ms_year:
                     ms_cols.append(MediaServerItem.year)
-                ms_rows = db.query(*ms_cols).all()
+                ms_query = db.query(*ms_cols)
+                if hasattr(ms_query, "filter") and hasattr(MediaServerItem.media_id, "in_"):
+                    try:
+                        from sqlalchemy import or_ as _sa_or
+                    except Exception:
+                        _sa_or = None
+                    ms_conds = []
+                    if query_ids:
+                        ms_conds.append(MediaServerItem.media_id.in_(list(query_ids)))
+                    if query_titles and hasattr(MediaServerItem.title, "in_"):
+                        ms_conds.append(MediaServerItem.title.in_(list(query_titles)))
+                    if len(ms_conds) == 1:
+                        ms_query = ms_query.filter(ms_conds[0])
+                    elif len(ms_conds) > 1 and _sa_or is not None:
+                        ms_query = ms_query.filter(_sa_or(*ms_conds))
+                ms_rows = ms_query.all()
 
                 sub_cols = [
                     Subscribe.media_id,
@@ -1169,7 +1303,22 @@ class RankingSubscribe(_PluginBase):
                 has_sub_year = hasattr(Subscribe, "year")
                 if has_sub_year:
                     sub_cols.append(Subscribe.year)
-                sub_rows = db.query(*sub_cols).all()
+                sub_query = db.query(*sub_cols)
+                if hasattr(sub_query, "filter") and hasattr(Subscribe.media_id, "in_"):
+                    try:
+                        from sqlalchemy import or_ as _sa_or
+                    except Exception:
+                        _sa_or = None
+                    sub_conds = []
+                    if query_ids:
+                        sub_conds.append(Subscribe.media_id.in_(list(query_ids)))
+                    if query_titles and hasattr(Subscribe.name, "in_"):
+                        sub_conds.append(Subscribe.name.in_(list(query_titles)))
+                    if len(sub_conds) == 1:
+                        sub_query = sub_query.filter(sub_conds[0])
+                    elif len(sub_conds) > 1 and _sa_or is not None:
+                        sub_query = sub_query.filter(_sa_or(*sub_conds))
+                sub_rows = sub_query.all()
 
             def _merge_seasoninfo(target_map: Dict[Any, Dict[str, Any]], key: Any, sinfo: Any) -> None:
                 entry = target_map.setdefault(key, {"seasons": {}, "has_any": True})
