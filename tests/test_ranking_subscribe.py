@@ -1502,6 +1502,208 @@ class TestRankingSubscribe(unittest.TestCase):
         self.assertEqual(state_resp["data"]["blacklist_count"], 2)
         self.assertTrue(state_resp["data"]["blacklist_hide_cards"])
 
+    def test_17_season_key_types_source_id_sync_and_pending_dedup(self):
+        import rankingsubscribe as rs_mod
+
+        # 1. media_library_exists 严格按季判断 & 兼容 str/int 季键：S1 已入库时 S2 绝不能误判已入库
+        class _FakeSeasonMediaChain:
+            def media_exists(self, mediainfo=None):
+                if getattr(mediainfo, "tmdb_id", None) == "91801":
+                    # 模拟 MoviePilot PostgreSQL 返回字符串季键，且媒体库仅有第 1 季
+                    return types.SimpleNamespace(
+                        type=rs_mod.MediaType.TV,
+                        seasons={"1": [1, 2, 3, 4]},
+                        itemid="emby-91801",
+                    )
+                return None
+
+        old_mc = rs_mod.MediaChain
+        try:
+            rs_mod.MediaChain = _FakeSeasonMediaChain
+            bridge = _MoviePilotV3Bridge(username="榜单订阅助手")
+            mi = types.SimpleNamespace(tmdb_id="91801")
+            self.assertTrue(
+                bridge.media_library_exists(
+                    {"media_type": "tv", "season": 1, "_raw_mediainfo": mi}
+                )
+            )
+            self.assertFalse(
+                bridge.media_library_exists(
+                    {"media_type": "tv", "season": 2, "_raw_mediainfo": mi}
+                )
+            )
+            self.assertTrue(
+                bridge.media_library_exists(
+                    {"media_type": "tv", "season": None, "_raw_mediainfo": mi}
+                )
+            )
+        finally:
+            rs_mod.MediaChain = old_mc
+
+        # 2. _sync_current_library_status 分源 ID 严格隔离 + 剧集按季匹配
+        #    模拟数据库：TMDB 12345 剧集仅 S1 在媒体库、仅 S2 在订阅表；
+        #    榜单中有一部 Bangumi ID 恰好也为 12345（无 TMDB ID）的无关番剧，不能撞车误判！
+        fake_ms_rows = [
+            ("12345", "测试长篇剧", "电视剧", "themoviedb", {"1": [1, 2, 3]}, "2024"),
+        ]
+        fake_sub_rows = [
+            ("12345", "themoviedb", "测试长篇剧", "电视剧", 2, "2024"),
+        ]
+
+        class _FakeQuery:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def all(self):
+                return self._rows
+
+        class _FakeSession:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def query(self, *cols):
+                if any("seasoninfo" in str(c) or "item_type" in str(c) for c in cols):
+                    return _FakeQuery(fake_ms_rows)
+                return _FakeQuery(fake_sub_rows)
+
+        fake_db_mod = types.ModuleType("app.db")
+        fake_db_mod.SessionFactory = lambda: _FakeSession()
+        fake_models_mod = types.ModuleType("app.db.models")
+        fake_ms_mod = types.ModuleType("app.db.models.mediaserver")
+        fake_ms_mod.MediaServerItem = types.SimpleNamespace(
+            media_id="media_id",
+            title="title",
+            item_type="item_type",
+            media_source="media_source",
+            seasoninfo="seasoninfo",
+            year="year",
+        )
+        fake_sub_mod = types.ModuleType("app.db.models.subscribe")
+        fake_sub_mod.Subscribe = types.SimpleNamespace(
+            media_id="media_id",
+            media_source="media_source",
+            name="name",
+            type="type",
+            season="season",
+            year="year",
+        )
+
+        saved_modules = {
+            name: sys.modules.get(name)
+            for name in ("app.db", "app.db.models", "app.db.models.mediaserver", "app.db.models.subscribe")
+        }
+        try:
+            sys.modules["app.db"] = fake_db_mod
+            sys.modules["app.db.models"] = fake_models_mod
+            sys.modules["app.db.models.mediaserver"] = fake_ms_mod
+            sys.modules["app.db.models.subscribe"] = fake_sub_mod
+
+            plugin = RankingSubscribe()
+            latest_data = {
+                "finished_at": "2026-12-30 19:50:00",
+                "feeds": [
+                    {
+                        "feed_id": "tmdb_tv_global",
+                        "items": [
+                            {"title": "测试长篇剧", "year": "2024", "media_type": "tv", "tmdb_id": "12345", "season": 1, "status": "skipped"},
+                            {"title": "测试长篇剧", "year": "2024", "media_type": "tv", "tmdb_id": "12345", "season": 2, "status": "skipped"},
+                            {"title": "测试长篇剧", "year": "2024", "media_type": "tv", "tmdb_id": "12345", "season": 3, "status": "skipped"},
+                            {"title": "完全无关的撞号番剧", "year": "2026", "media_type": "tv", "bangumi_id": "12345", "season": 1, "status": "skipped"},
+                        ],
+                    }
+                ],
+            }
+            plugin._last_library_status_check = 0.0
+            plugin._sync_current_library_status(latest_data)
+            synced_items = latest_data["feeds"][0]["items"]
+            self.assertEqual(synced_items[0]["status"], "exists")      # S1 在媒体库
+            self.assertEqual(synced_items[1]["status"], "subscribed")  # S2 在订阅表
+            self.assertEqual(synced_items[2]["status"], "skipped")     # S3 既未入库也未订阅
+            self.assertEqual(synced_items[3]["status"], "skipped")     # Bangumi 12345 绝不撞车 TMDB 12345
+        finally:
+            for name, prev in saved_modules.items():
+                if prev is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = prev
+
+        # 3. api_confirm_pending 确认前查重（已入库/已订阅不再重复调用 add_subscribe，且同步清理待确认池与更新卡片）
+        add_called = []
+
+        class _FakeConfirmBridge:
+            def __init__(self, username="admin"):
+                self.username = username
+
+            def recognize(self, item):
+                return {
+                    "tmdb_id": item.tmdb_id or "55501",
+                    "title": item.title,
+                    "year": item.year,
+                    "media_type": item.media_type,
+                    "season": item.season,
+                    "_raw_mediainfo": types.SimpleNamespace(tmdb_id=item.tmdb_id or "55501"),
+                }
+
+            def media_library_exists(self, recognized):
+                return recognized.get("tmdb_id") == "55501"
+
+            def subscribe_exists(self, recognized, item):
+                return recognized.get("tmdb_id") == "55502"
+
+            def add_subscribe(self, recognized, item):
+                add_called.append(recognized.get("tmdb_id"))
+                return True, "新增订阅成功"
+
+        old_bridge_cls = rs_mod._MoviePilotV3Bridge
+        try:
+            rs_mod._MoviePilotV3Bridge = _FakeConfirmBridge
+            plugin2 = RankingSubscribe()
+            plugin2.save_data(
+                plugin2._DATA_KEY_LATEST,
+                {
+                    "feeds": [
+                        {
+                            "feed_id": "bgm_onair",
+                            "items": [
+                                {"primary_key": "pk-lib", "title": "已入库待确认番", "year": "2026", "status": "pending_confirm"},
+                                {"primary_key": "pk-sub", "title": "已订阅待确认番", "year": "2026", "status": "pending_confirm"},
+                                {"primary_key": "pk-new", "title": "全新待确认番", "year": "2026", "status": "pending_confirm"},
+                            ],
+                        }
+                    ]
+                },
+            )
+            plugin2.save_data(
+                plugin2._DATA_KEY_PENDING,
+                [
+                    {"primary_key": "pk-lib", "feed_name": "BangumiTV", "item": {"title": "已入库待确认番", "year": "2026", "media_type": "tv", "tmdb_id": "55501"}},
+                    {"primary_key": "pk-sub", "feed_name": "BangumiTV", "item": {"title": "已订阅待确认番", "year": "2026", "media_type": "tv", "tmdb_id": "55502"}},
+                    {"primary_key": "pk-new", "feed_name": "BangumiTV", "item": {"title": "全新待确认番", "year": "2026", "media_type": "tv", "tmdb_id": "55503"}},
+                ],
+            )
+            r1 = plugin2.api_confirm_pending("pk-lib")
+            self.assertTrue(r1["success"])
+            self.assertEqual(r1["data"]["status"], "exists")
+            r2 = plugin2.api_confirm_pending("pk-sub")
+            self.assertTrue(r2["success"])
+            self.assertEqual(r2["data"]["status"], "subscribed")
+            r3 = plugin2.api_confirm_pending("pk-new")
+            self.assertTrue(r3["success"])
+            self.assertEqual(r3["data"]["status"], "subscribed")
+
+            # 仅全新条目调用了一次 add_subscribe，已入库与已订阅均被安全拦截且移出待确认池
+            self.assertEqual(add_called, ["55503"])
+            self.assertEqual(plugin2.get_data(plugin2._DATA_KEY_PENDING), [])
+            latest2 = plugin2.get_data(plugin2._DATA_KEY_LATEST)
+            statuses = [it["status"] for it in latest2["feeds"][0]["items"]]
+            self.assertEqual(statuses, ["exists", "subscribed", "subscribed"])
+            self.assertEqual(len(plugin2.get_data(plugin2._DATA_KEY_SUBSCRIPTION_HISTORY)), 1)
+        finally:
+            rs_mod._MoviePilotV3Bridge = old_bridge_cls
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

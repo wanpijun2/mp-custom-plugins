@@ -104,7 +104,9 @@ mp-custom-plugins/
 
 ---
 
-## 本地开发与测试
+## 本地开发与维护
+
+- 详细维护约定、防坑清单、发版流程与 MoviePilot V3 官方文档索引请参阅 [MAINTENANCE.md](MAINTENANCE.md)。
 
 ```bash
 # 1. 构建 Vue 3 联邦前端（自动生成带内容哈希的 dist/assets/r<hash>/ 与 federation.json）
