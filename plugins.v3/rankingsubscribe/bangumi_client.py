@@ -13,7 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from .models import FeedConfig, RankingItem, extract_season_from_text, sanitize_log_text
 from .presets import DEFAULT_BANGUMI_API_BASE
 
-USER_AGENT = "MoviePilot-RankingSubscribe/3.6.0 (https://github.com/jxxghp/MoviePilot)"
+USER_AGENT = "MoviePilot-RankingSubscribe/3.6.1 (https://github.com/jxxghp/MoviePilot)"
 
 
 def current_anime_quarter_range(now: Optional[datetime] = None) -> Tuple[str, str]:
