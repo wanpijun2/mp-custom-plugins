@@ -358,8 +358,21 @@
                     <!-- 左上角排名 -->
                     <span class="rs-rank" :class="{ 'rs-rank--top': idx < 3 }">#{{ idx + 1 }}</span>
 
-                    <!-- 右上角评分 -->
+                    <!-- 右上角评分（悬停时让位给快捷屏蔽按钮） -->
                     <span v-if="itemScore(item)" class="rs-score">★ {{ itemScore(item) }}</span>
+
+                    <!-- 悬停右上角：一键屏蔽 / 取消屏蔽 -->
+                    <button
+                      v-if="(item.status !== 'subscribed' && item.status !== 'exists') || item.blacklisted_rule"
+                      type="button"
+                      class="rs-block-btn"
+                      :class="{ 'is-blocked': !!item.blacklisted_rule }"
+                      :disabled="blockingKey === itemKey(item)"
+                      :title="item.blacklisted_rule ? `已屏蔽（${item.blacklisted_rule}），点击取消屏蔽` : '加入订阅黑名单（不再自动订阅）'"
+                      @click.stop="toggleBlacklistCard(item)"
+                    >
+                      {{ blockingKey === itemKey(item) ? '…' : item.blacklisted_rule ? '取消屏蔽' : '⊘ 屏蔽' }}
+                    </button>
 
                     <!-- 左下角状态 -->
                     <div class="rs-badges">
@@ -526,6 +539,7 @@ const loading = ref(false)
 const loadedOnce = ref(false)
 const busy = ref(false)
 const subscribingKey = ref('')
+const blockingKey = ref('')
 const expandedFeeds = reactive({})
 const collapsedSections = reactive({})
 const showCalendarRuns = ref(false)
@@ -550,6 +564,8 @@ const state = reactive({
   enabled: true,
   auto_subscribe: false,
   worker_configured: true,
+  blacklist_count: 0,
+  blacklist_hide_cards: false,
   last_time: '',
   stats: {
     enabled_feeds: 0,
@@ -703,6 +719,8 @@ async function fetchState(silent = false) {
       state.enabled = !!d.enabled
       state.auto_subscribe = !!d.auto_subscribe
       state.worker_configured = !!d.worker_configured
+      state.blacklist_count = Number(d.blacklist_count || 0)
+      state.blacklist_hide_cards = !!d.blacklist_hide_cards
       state.last_time = d.last_time || ''
       Object.assign(state.stats, d.stats || {})
       state.sections.movie = d.sections.movie || []
@@ -786,12 +804,58 @@ async function subscribeCard(item) {
     item.status = status
     if (status === 'subscribed' || status === 'exists') {
       item.release_gate = ''
+      item.blacklisted_rule = ''
     }
     showToast(`已订阅《${item.title}》`, 'success')
   } catch (e) {
     showToast(`订阅《${item.title}》失败，可点「详情」手动订阅`, 'error')
   } finally {
     subscribingKey.value = ''
+  }
+}
+
+async function toggleBlacklistCard(item) {
+  const key = itemKey(item)
+  blockingKey.value = key
+  const removing = !!item.blacklisted_rule
+  try {
+    const endpoint = removing
+      ? 'plugin/RankingSubscribe/blacklist_remove'
+      : 'plugin/RankingSubscribe/blacklist_add'
+    const res = await props.api.post(endpoint, {
+      rule: removing ? item.blacklisted_rule : '',
+      blacklisted_rule: item.blacklisted_rule || '',
+      title: item.title,
+      original_title: item.original_title || '',
+      year: item.year || '',
+      media_type: item.media_type || 'movie',
+      tmdb_id: item.tmdb_id || '',
+      imdb_id: item.imdb_id || '',
+      douban_id: item.douban_id || '',
+      bangumi_id: item.bangumi_id || '',
+    })
+    const payload = res?.data || res || {}
+    if (removing) {
+      item.blacklisted_rule = ''
+      if (item.status === 'filtered') {
+        item.status = 'skipped'
+        item.reason = '已移出黑名单'
+      }
+      showToast(`已取消屏蔽《${item.title}》`, 'success')
+    } else {
+      const rule = payload.rule || item.title
+      item.blacklisted_rule = rule
+      item.status = 'filtered'
+      item.reason = `命中黑名单：${rule}`
+      showToast(`已将《${item.title}》加入黑名单`, 'info')
+    }
+    if (payload.blacklist_count !== undefined) {
+      state.blacklist_count = Number(payload.blacklist_count || 0)
+    }
+  } catch (e) {
+    showToast(removing ? `取消屏蔽《${item.title}》失败` : `屏蔽《${item.title}》失败`, 'error')
+  } finally {
+    blockingKey.value = ''
   }
 }
 
@@ -855,6 +919,7 @@ function toggleSection(key) {
 function filterFeedItems(items) {
   const q = searchQuery.value.toLowerCase()
   return (items || []).filter(it => {
+    if (state.blacklist_hide_cards && it.blacklisted_rule) return false
     if (!q) return true
     const hay = `${it.title || ''} ${it.original_title || ''} ${it.year || ''}`.toLowerCase()
     return hay.includes(q)
@@ -891,6 +956,9 @@ function itemScore(it) {
 }
 
 function statusBadge(it) {
+  if (it.blacklisted_rule) {
+    return '已屏蔽'
+  }
   if (it.status === 'skipped' && it.release_gate === 'waiting') {
     return '待出源'
   }
@@ -903,6 +971,9 @@ function statusBadge(it) {
 }
 
 function statusBadgeClass(it) {
+  if (it.blacklisted_rule) {
+    return 'rs-status--blocked'
+  }
   if (it.status === 'skipped' && it.release_gate === 'waiting') {
     return 'rs-status--waiting'
   }
@@ -950,6 +1021,7 @@ function movieReleaseHint(it) {
 
 function itemSubTooltip(it) {
   const lines = []
+  if (it.blacklisted_rule) lines.push(it.reason || `命中黑名单：${it.blacklisted_rule}`)
   if (it.digital_release_date) lines.push(`数字发行：${it.digital_release_date}`)
   if (it.physical_release_date) lines.push(`实体蓝光：${it.physical_release_date}`)
   if (it.theatrical_release_date) lines.push(`院线上映：${it.theatrical_release_date}`)
@@ -1680,6 +1752,58 @@ onBeforeUnmount(() => {
   background: rgba(15, 23, 42, 0.72);
   color: #ffd54f;
   backdrop-filter: blur(4px);
+  transition: opacity 0.18s ease;
+}
+
+.rs-card:has(.rs-block-btn):hover .rs-score {
+  opacity: 0;
+}
+
+.rs-block-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 4;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  background: rgba(15, 23, 42, 0.84);
+  color: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(6px);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.rs-card:hover .rs-block-btn,
+.rs-block-btn:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.rs-block-btn:hover {
+  background: rgba(220, 38, 38, 0.92);
+  border-color: rgba(248, 113, 113, 0.7);
+  color: #fff;
+}
+
+.rs-block-btn.is-blocked {
+  background: rgba(15, 23, 42, 0.88);
+  border-color: rgba(148, 163, 184, 0.55);
+}
+
+.rs-block-btn.is-blocked:hover {
+  background: rgba(16, 185, 129, 0.92);
+  border-color: rgba(110, 231, 183, 0.75);
+}
+
+.rs-block-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .rs-badges {
@@ -1708,6 +1832,7 @@ onBeforeUnmount(() => {
 .rs-status--subscribed { background: #10b981; }
 .rs-status--exists { background: #3b82f6; }
 .rs-status--waiting { background: #d97706; }
+.rs-status--blocked { background: #64748b; }
 .rs-status--pending_confirm { background: #7e57c2; }
 .rs-status--failed { background: #ef4444; }
 .rs-status--multi { background: #0d9488; }

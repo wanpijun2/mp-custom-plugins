@@ -50,6 +50,8 @@ def get_default_config() -> Dict[str, Any]:
         "enabled_movie_feeds": [f["id"] for f in PRESET_MOVIE_FEEDS if f.get("default_enabled")],
         "enabled_tv_feeds": [f["id"] for f in PRESET_TV_FEEDS if f.get("default_enabled")],
         "custom_feeds_text": "",
+        "blacklist_keywords": "",
+        "blacklist_hide_cards": False,
         "bgm_enabled": True,
         "bgm_api_base": DEFAULT_BANGUMI_API_BASE,
         "bgm_access_token": "",

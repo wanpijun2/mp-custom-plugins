@@ -5,6 +5,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 import json
+import re
 import threading
 from typing import Any, Callable, Dict, Iterable, List, Optional, Protocol, Set, Tuple
 from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
@@ -382,6 +383,189 @@ def prune_release_cache(
     return dict(ordered[:max_entries])
 
 
+_ID_RULE_RE = re.compile(
+    r"^(tmdb|douban|bgm|bangumi|imdb)\s*[:：]\s*([A-Za-z0-9_-]+)(?:\s+#.*)?$",
+    re.IGNORECASE,
+)
+
+
+def parse_blacklist_rules(raw_text: str) -> List[str]:
+    """解析多行黑名单规则（跳过空行与 # 注释行，按规则核心去重保序）。"""
+    if not raw_text or not str(raw_text).strip():
+        return []
+    rules: List[str] = []
+    seen: Set[str] = set()
+    for line in str(raw_text).splitlines():
+        cleaned = line.strip()
+        if not cleaned or cleaned.startswith("#"):
+            continue
+        core = blacklist_rule_core(cleaned)
+        if not core or core in seen:
+            continue
+        seen.add(core)
+        rules.append(cleaned)
+    return rules
+
+
+def blacklist_rule_core(line: str) -> str:
+    """提取单条黑名单规则的规范化核心键，用于去重与精准移除。"""
+    cleaned = str(line or "").strip()
+    if not cleaned or cleaned.startswith("#"):
+        return ""
+    m_id = _ID_RULE_RE.match(cleaned)
+    if m_id:
+        prefix = m_id.group(1).lower()
+        if prefix == "bangumi":
+            prefix = "bgm"
+        return f"{prefix}:{m_id.group(2).lower()}"
+    if cleaned.lower().startswith("case:"):
+        return cleaned
+    return cleaned.lower()
+
+
+def match_blacklist_item(item: RankingItem, rules: Iterable[str]) -> Optional[str]:
+    """
+    判断榜单条目是否命中黑名单规则。命中返回首条匹配规则原文，否则返回 None。
+    支持：
+    - 精准 ID：tmdb:12345 / douban:35295960 / bgm:5001 / imdb:tt1234567（允许行尾 ` # 片名` 注释）
+    - 关键词与空格「且」条件：如 `小猪佩奇` 或 `韩国 综艺`（默认不区分大小写）
+    - 高级前缀：`case:`（区分大小写）、`regex:`（正则表达式，非法正则安全回退子串匹配）
+    """
+    rule_list = [str(r).strip() for r in (rules or []) if str(r or "").strip()]
+    if not rule_list:
+        return None
+
+    item_tmdb = str(item.tmdb_id or "").strip().lower()
+    item_douban = str(item.douban_id or "").strip().lower()
+    item_bgm = str(item.bangumi_id or "").strip().lower()
+    item_imdb = str(item.imdb_id or "").strip().lower()
+
+    haystack_parts = [
+        str(item.title or ""),
+        str(item.original_title or ""),
+        str(item.overview or ""),
+        str(item.detail_url or ""),
+    ]
+    if item_tmdb:
+        haystack_parts.append(f"tmdb:{item_tmdb}")
+    if item_douban:
+        haystack_parts.append(f"douban:{item_douban}")
+    if item_bgm:
+        haystack_parts.append(f"bgm:{item_bgm} bangumi:{item_bgm}")
+    if item_imdb:
+        haystack_parts.append(f"imdb:{item_imdb}")
+    haystack = "\n".join(p for p in haystack_parts if p)
+    haystack_lower = haystack.lower()
+
+    for raw_rule in rule_list:
+        if raw_rule.startswith("#"):
+            continue
+        m_id = _ID_RULE_RE.match(raw_rule)
+        if m_id:
+            kind = m_id.group(1).lower()
+            val = m_id.group(2).strip().lower()
+            if kind == "tmdb" and item_tmdb and item_tmdb == val:
+                return raw_rule
+            if kind == "douban" and item_douban and item_douban == val:
+                return raw_rule
+            if kind in ("bgm", "bangumi") and item_bgm and item_bgm == val:
+                return raw_rule
+            if kind == "imdb" and item_imdb and item_imdb == val:
+                return raw_rule
+            continue
+
+        rule = raw_rule
+        case_sensitive = False
+        if rule.lower().startswith("case:"):
+            case_sensitive = True
+            rule = rule[5:].strip()
+        if not rule:
+            continue
+
+        if rule.lower().startswith("regex:"):
+            pattern = rule[6:].strip()
+            if pattern:
+                flags = 0 if case_sensitive else re.IGNORECASE
+                try:
+                    if re.search(pattern, haystack, flags):
+                        return raw_rule
+                    continue
+                except re.error:
+                    rule = pattern
+
+        target_text = haystack if case_sensitive else haystack_lower
+        tokens = [tok for tok in re.split(r"\s+", rule) if tok]
+        if not tokens:
+            continue
+        if not case_sensitive:
+            tokens = [tok.lower() for tok in tokens]
+        if all(tok in target_text for tok in tokens):
+            return raw_rule
+
+    return None
+
+
+def build_blacklist_rule_from_payload(payload: Dict[str, Any]) -> str:
+    """根据前端卡片信息生成最精准且易读的黑名单规则（优先带片名注释的平台 ID）。"""
+    title = re.sub(r"[\r\n#]+", " ", str(payload.get("title") or "")).strip()[:60]
+    tmdb_id = str(payload.get("tmdb_id") or "").strip()
+    douban_id = str(payload.get("douban_id") or "").strip()
+    bangumi_id = str(payload.get("bangumi_id") or "").strip()
+    imdb_id = str(payload.get("imdb_id") or "").strip()
+
+    if tmdb_id and tmdb_id.isdigit():
+        return f"tmdb:{tmdb_id} # {title}" if title else f"tmdb:{tmdb_id}"
+    if douban_id and douban_id.isdigit():
+        return f"douban:{douban_id} # {title}" if title else f"douban:{douban_id}"
+    if bangumi_id and bangumi_id.isdigit():
+        return f"bgm:{bangumi_id} # {title}" if title else f"bgm:{bangumi_id}"
+    if imdb_id:
+        return f"imdb:{imdb_id} # {title}" if title else f"imdb:{imdb_id}"
+    return title
+
+
+def add_blacklist_rule_text(raw_text: str, new_rule: str) -> Tuple[str, bool]:
+    """向多行黑名单文本中追加规则（按核心键去重），返回 (新文本, 是否发生新增)。"""
+    cleaned = str(new_rule or "").strip()
+    core = blacklist_rule_core(cleaned)
+    if not core:
+        return str(raw_text or ""), False
+    existing_cores = {blacklist_rule_core(r) for r in parse_blacklist_rules(raw_text)}
+    if core in existing_cores:
+        return str(raw_text or ""), False
+    base = str(raw_text or "").rstrip("\r\n")
+    updated = f"{base}\n{cleaned}" if base else cleaned
+    return updated, True
+
+
+def remove_blacklist_rules_text(
+    raw_text: str,
+    target_rule: str = "",
+    item: Optional[RankingItem] = None,
+) -> Tuple[str, List[str]]:
+    """从多行黑名单文本中移除匹配指定规则或条目的行，保留注释与其他规则。"""
+    if not raw_text:
+        return "", []
+    target_core = blacklist_rule_core(target_rule) if target_rule else ""
+    kept_lines: List[str] = []
+    removed: List[str] = []
+    for line in str(raw_text).splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            kept_lines.append(line)
+            continue
+        matched = False
+        if target_core and blacklist_rule_core(stripped) == target_core:
+            matched = True
+        elif item is not None and match_blacklist_item(item, [stripped]):
+            matched = True
+        if matched:
+            removed.append(stripped)
+        else:
+            kept_lines.append(line)
+    return "\n".join(kept_lines).strip("\n"), removed
+
+
 def subscribe_history_keys(item: RankingItem) -> List[str]:
     """生成用于「防止取消订阅后反复回订」的唯一键（剧集带季号，避免拦截后续新季）。"""
     base_keys = item.dedup_keys()
@@ -447,6 +631,7 @@ class RankingSyncService:
         bgm_only_anime = bool(self.config.get("bgm_only_anime", True))
         bgm_only_season = bool(self.config.get("bgm_only_current_season", False))
         timeout = int(self.config.get("request_timeout") or 15)
+        blacklist_rules = parse_blacklist_rules(self.config.get("blacklist_keywords") or "")
 
         # 跨榜单去重索引：dedup_key -> 已处理的 RankingItem（记录全部来源榜单）
         seen_map: Dict[str, RankingItem] = {}
@@ -538,6 +723,7 @@ class RankingSyncService:
                         newly_sub_items=newly_sub_items,
                         pre_recognized=pre_recognized.get(idx),
                         has_pre_recognized=(idx in pre_recognized),
+                        blacklist_rules=blacklist_rules,
                     )
                     record.items.append(item.to_dict())
 
@@ -753,6 +939,8 @@ class RankingSyncService:
             item.home_release_type = dup.home_release_type
         if not item.release_gate and dup.release_gate:
             item.release_gate = dup.release_gate
+        if not item.blacklisted_rule and dup.blacklisted_rule:
+            item.blacklisted_rule = dup.blacklisted_rule
 
     def _process_single_item(
         self,
@@ -770,6 +958,7 @@ class RankingSyncService:
         newly_sub_items: Optional[List[Dict[str, Any]]] = None,
         pre_recognized: Optional[Dict[str, Any]] = None,
         has_pre_recognized: bool = False,
+        blacklist_rules: Optional[List[str]] = None,
     ) -> None:
         # 1. 类型过滤
         if only_movie and item.media_type != "movie":
@@ -805,6 +994,13 @@ class RankingSyncService:
         # 4. 调用 MoviePilot 标准媒体识别（优先复用并发预识别结果）
         recognized = pre_recognized if has_pre_recognized else self.bridge.recognize(item)
         if not recognized:
+            bl_hit = match_blacklist_item(item, blacklist_rules or [])
+            if bl_hit:
+                item.status = "filtered"
+                item.blacklisted_rule = bl_hit
+                item.reason = f"命中黑名单：{bl_hit}"
+                record.filtered_count += 1
+                return
             if feed.source == SOURCE_BANGUMI:
                 item.status = "pending_confirm"
                 item.reason = "未能可靠匹配 MoviePilot 媒体，已转入待确认列表"
@@ -825,6 +1021,13 @@ class RankingSyncService:
 
         # 识别置信度低（如 Bangumi 无精确 ID 仅模糊匹配）进入待确认池，不创建错误订阅
         if feed.source == SOURCE_BANGUMI and not recognized.get("confident", True):
+            bl_hit = match_blacklist_item(item, blacklist_rules or [])
+            if bl_hit:
+                item.status = "filtered"
+                item.blacklisted_rule = bl_hit
+                item.reason = f"命中黑名单：{bl_hit}"
+                record.filtered_count += 1
+                return
             item.status = "pending_confirm"
             item.reason = "匹配置信度不足，请手动确认后订阅"
             record.pending_confirm_count += 1
@@ -888,6 +1091,15 @@ class RankingSyncService:
             item.status = "subscribed"
             item.reason = "已在订阅列表中"
             record.exists_count += 1
+            return
+
+        # 6.5 订阅黑名单拦截（已入库与已订阅条目不受影响；命中黑名单绝不自动订阅，也不写入取消保护池）
+        bl_hit = match_blacklist_item(item, blacklist_rules or [])
+        if bl_hit:
+            item.status = "filtered"
+            item.blacklisted_rule = bl_hit
+            item.reason = f"命中黑名单：{bl_hit}"
+            record.filtered_count += 1
             return
 
         # 7. 若该榜单设置为“仅展示不订阅”，未存在的条目只展示，不创建订阅

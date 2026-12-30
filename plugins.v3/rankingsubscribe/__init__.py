@@ -54,11 +54,16 @@ from .presets import (
 )
 from .service import (
     RankingSyncService,
+    add_blacklist_rule_text,
     append_history,
+    build_blacklist_rule_from_payload,
     build_effective_feeds,
     build_notification_payload,
     format_summary_notification,
+    match_blacklist_item,
+    parse_blacklist_rules,
     prune_release_cache,
+    remove_blacklist_rules_text,
     subscribe_history_keys,
 )
 from .ui import _resolve_poster_url, build_form
@@ -477,7 +482,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe_icon.png"
-    plugin_version = "3.5.10"
+    plugin_version = "3.6.0"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -666,6 +671,22 @@ class RankingSubscribe(_PluginBase):
                 "auth": "bear",
                 "summary": "单张海报一键订阅",
                 "description": "在榜单海报卡片上直接为指定条目创建 MoviePilot 订阅",
+            },
+            {
+                "path": "/blacklist_add",
+                "endpoint": self.api_blacklist_add,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "一键加入订阅黑名单",
+                "description": "将指定影片或规则加入订阅黑名单，后续刷新不再自动订阅",
+            },
+            {
+                "path": "/blacklist_remove",
+                "endpoint": self.api_blacklist_remove,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "从订阅黑名单移除",
+                "description": "将指定影片或规则移出订阅黑名单",
             },
             {
                 "path": "/refresh_all",
@@ -1033,6 +1054,8 @@ class RankingSubscribe(_PluginBase):
             "enabled": self._enabled,
             "auto_subscribe": bool(self._config.get("auto_subscribe", False)),
             "worker_configured": bool(str(self._config.get("worker_base_url") or "").strip()),
+            "blacklist_count": len(parse_blacklist_rules(self._config.get("blacklist_keywords") or "")),
+            "blacklist_hide_cards": bool(self._config.get("blacklist_hide_cards", False)),
             "last_time": latest.get("finished_at") or "",
             "stats": {
                 "enabled_feeds": len(enabled_feeds),
@@ -1279,6 +1302,7 @@ class RankingSubscribe(_PluginBase):
                 ):
                     it["status"] = "subscribed"
                     it["release_gate"] = ""
+                    it["blacklisted_rule"] = ""
                     changed = True
         if changed:
             self.save_data(self._DATA_KEY_LATEST, latest)
@@ -1290,6 +1314,118 @@ class RankingSubscribe(_PluginBase):
         self.save_data(self._DATA_KEY_SUBSCRIPTION_HISTORY, [manual_entry] + old_subscriptions[:49])
         self._record_subscribed_keys(subscribe_history_keys(item))
         return self._resp(True, f"已添加订阅：《{title}》", {"status": "subscribed"})
+
+    def _save_plugin_config_safely(self) -> None:
+        updater = getattr(self, "update_config", None)
+        if callable(updater):
+            try:
+                updater(self._config)
+            except Exception as exc:
+                logger.warning(f"[榜单订阅助手] 持久化黑名单配置失败：{sanitize_log_text(str(exc))}")
+
+    @staticmethod
+    def _dict_to_ranking_item(raw: Dict[str, Any]) -> RankingItem:
+        return RankingItem(
+            **{k: v for k, v in (raw or {}).items() if k in RankingItem.__dataclass_fields__}
+        )
+
+    def api_blacklist_add(
+        self,
+        payload: Optional[Dict[str, Any]] = Body(default=None),
+    ) -> Dict[str, Any]:
+        body = payload or {}
+        rule = str(body.get("rule") or "").strip() or build_blacklist_rule_from_payload(body)
+        if not rule:
+            return self._resp(False, "缺少片名或黑名单规则，无法添加")
+
+        cur_text = str(self._config.get("blacklist_keywords") or "")
+        updated_text, added = add_blacklist_rule_text(cur_text, rule)
+        self._config["blacklist_keywords"] = updated_text
+        if added:
+            self._save_plugin_config_safely()
+
+        # 同步标记本地缓存中匹配该规则的未入库/未订阅卡片，前端无需等刷新即可立刻反馈
+        latest = self.get_data(self._DATA_KEY_LATEST) or {}
+        changed = False
+        for rec in (latest.get("feeds") or []):
+            for it in (rec.get("items") or []):
+                if it.get("status") in ("exists", "subscribed"):
+                    continue
+                hit = match_blacklist_item(self._dict_to_ranking_item(it), [rule])
+                if hit:
+                    it["status"] = "filtered"
+                    it["blacklisted_rule"] = hit
+                    it["reason"] = f"命中黑名单：{hit}"
+                    changed = True
+        if changed:
+            self.save_data(self._DATA_KEY_LATEST, latest)
+
+        title = str(body.get("title") or "").strip()
+        msg = f"已将《{title}》加入黑名单" if title else f"已添加黑名单规则：{rule}"
+        return self._resp(
+            True,
+            msg,
+            {
+                "rule": rule,
+                "added": added,
+                "blacklist_count": len(parse_blacklist_rules(updated_text)),
+                "blacklist_keywords": updated_text,
+            },
+        )
+
+    def api_blacklist_remove(
+        self,
+        payload: Optional[Dict[str, Any]] = Body(default=None),
+    ) -> Dict[str, Any]:
+        body = payload or {}
+        target_rule = str(body.get("rule") or body.get("blacklisted_rule") or "").strip()
+        item_probe = self._dict_to_ranking_item(body) if body.get("title") or body.get("tmdb_id") or body.get("douban_id") or body.get("bangumi_id") else None
+        if not target_rule and item_probe is None:
+            return self._resp(False, "缺少要移除的黑名单规则")
+
+        cur_text = str(self._config.get("blacklist_keywords") or "")
+        updated_text, removed = remove_blacklist_rules_text(
+            cur_text, target_rule=target_rule, item=item_probe
+        )
+        self._config["blacklist_keywords"] = updated_text
+        if removed:
+            self._save_plugin_config_safely()
+
+        # 同步恢复本地缓存中已不再命中任何剩余黑名单规则的卡片
+        remaining_rules = parse_blacklist_rules(updated_text)
+        latest = self.get_data(self._DATA_KEY_LATEST) or {}
+        changed = False
+        for rec in (latest.get("feeds") or []):
+            for it in (rec.get("items") or []):
+                if not it.get("blacklisted_rule"):
+                    continue
+                still_hit = match_blacklist_item(self._dict_to_ranking_item(it), remaining_rules)
+                if still_hit:
+                    if it.get("blacklisted_rule") != still_hit:
+                        it["blacklisted_rule"] = still_hit
+                        it["reason"] = f"命中黑名单：{still_hit}"
+                        changed = True
+                else:
+                    it["blacklisted_rule"] = ""
+                    if it.get("status") == "filtered":
+                        it["status"] = "skipped"
+                        it["reason"] = "已移出黑名单"
+                    changed = True
+        if changed:
+            self.save_data(self._DATA_KEY_LATEST, latest)
+            self._last_library_status_check = 0.0
+
+        title = str(body.get("title") or "").strip()
+        msg = f"已取消屏蔽《{title}》" if title else "已移出黑名单"
+        return self._resp(
+            True,
+            msg,
+            {
+                "removed": removed,
+                "blacklist_count": len(remaining_rules),
+                "blacklist_keywords": updated_text,
+            },
+        )
 
     def api_refresh_all(self) -> Dict[str, Any]:
         feeds = [f for f in build_effective_feeds(self._config) if f.enabled]

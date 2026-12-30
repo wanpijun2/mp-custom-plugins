@@ -84,13 +84,18 @@ from rankingsubscribe.models import (  # noqa: E402
 from rankingsubscribe.rss_parser import parse_rss_xml  # noqa: E402
 from rankingsubscribe.service import (  # noqa: E402
     RankingSyncService,
+    add_blacklist_rule_text,
     append_history,
+    build_blacklist_rule_from_payload,
     build_effective_feeds,
     build_notification_payload,
     evaluate_movie_release_gate,
     format_summary_notification,
+    match_blacklist_item,
+    parse_blacklist_rules,
     parse_tmdb_release_dates,
     prune_release_cache,
+    remove_blacklist_rules_text,
 )
 from rankingsubscribe.ui import build_form, get_default_config  # noqa: E402
 
@@ -1322,6 +1327,145 @@ class TestRankingSubscribe(unittest.TestCase):
         finally:
             rs_mod.MediaChain = old_mc
             rs_mod.SubscribeChain = old_sc
+
+    def test_16_blacklist_rules_and_api(self):
+        # 1. 规则解析与多语法匹配测试（关键词 / 空格且 / ID+注释 / regex / case / 非法正则兜底）
+        raw_rules = """
+        # 这是注释行
+        小猪佩奇
+        韩国 综艺
+        tmdb:12345 # 讨厌的电影
+        douban:35295960
+        bgm:5001 # 某冷门番
+        regex:第[一二]季
+        case:SpecialTV
+        regex:[invalid(regex
+        """
+        rules = parse_blacklist_rules(raw_rules)
+        self.assertEqual(len(rules), 8)
+
+        self.assertEqual(
+            match_blacklist_item(RankingItem(title="小猪佩奇大电影", media_type="movie"), rules),
+            "小猪佩奇",
+        )
+        self.assertEqual(
+            match_blacklist_item(RankingItem(title="爆笑韩国新综艺", media_type="tv"), rules),
+            "韩国 综艺",
+        )
+        self.assertIsNone(
+            match_blacklist_item(RankingItem(title="韩国爱情剧", media_type="tv"), rules)
+        )
+        self.assertEqual(
+            match_blacklist_item(RankingItem(title="任意名字", media_type="movie", tmdb_id="12345"), rules),
+            "tmdb:12345 # 讨厌的电影",
+        )
+        self.assertEqual(
+            match_blacklist_item(RankingItem(title="任意番剧", media_type="tv", bangumi_id="5001"), rules),
+            "bgm:5001 # 某冷门番",
+        )
+        self.assertEqual(
+            match_blacklist_item(RankingItem(title="某剧第二季", media_type="tv"), rules),
+            "regex:第[一二]季",
+        )
+        self.assertIsNone(
+            match_blacklist_item(RankingItem(title="specialtv", media_type="tv"), rules)
+        )
+        self.assertEqual(
+            match_blacklist_item(RankingItem(title="SpecialTV", media_type="tv"), rules),
+            "case:SpecialTV",
+        )
+
+        # 2. 增删工具与规则生成
+        built = build_blacklist_rule_from_payload({"title": "测试片", "tmdb_id": "9988"})
+        self.assertEqual(built, "tmdb:9988 # 测试片")
+        txt1, added1 = add_blacklist_rule_text("", built)
+        self.assertTrue(added1)
+        txt2, added2 = add_blacklist_rule_text(txt1, "tmdb:9988")
+        self.assertFalse(added2)  # 核心 ID 相同自动去重
+        txt3, removed = remove_blacklist_rules_text(txt2, target_rule="tmdb:9988")
+        self.assertEqual(len(removed), 1)
+        self.assertEqual(txt3, "")
+
+        # 3. 端到端刷新拦截：黑名单不自动订阅；已入库/已订阅不受黑名单影响；不写入取消保护黑名单
+        rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>热门电影</title>
+<item><title>被拉黑的新片 (2026)</title><link>https://www.themoviedb.org/movie/600001</link><guid>tmdb-movie-600001</guid><description>TMDB 7.5</description></item>
+<item><title>已入库的同关键词片 (2026)</title><link>https://www.themoviedb.org/movie/600002</link><guid>tmdb-movie-600002</guid><description>TMDB 8.0</description></item>
+<item><title>正常新片 (2026)</title><link>https://www.themoviedb.org/movie/600003</link><guid>tmdb-movie-600003</guid><description>TMDB 8.2</description></item>
+</channel></rss>"""
+
+        class _BlBridge(FakeMediaBridge):
+            def recognize(self, item):
+                return {
+                    "tmdb_id": item.tmdb_id,
+                    "title": item.title,
+                    "year": "2026",
+                    "media_type": "movie",
+                    "confident": True,
+                }
+
+            def media_library_exists(self, recognized):
+                return recognized.get("tmdb_id") == "600002"
+
+            def subscribe_exists(self, recognized, item):
+                return False
+
+        feed = FeedConfig(
+            id="f_bl", name="热门电影", section="movie", source="tmdb", media_type="movie",
+            url="https://demo.workers.dev/movie", enabled=True, subscribe=True,
+        )
+        bridge = _BlBridge()
+        svc = RankingSyncService(
+            config={
+                "worker_base_url": "https://demo.workers.dev",
+                "auto_subscribe": True,
+                "blacklist_keywords": "被拉黑\n同关键词",
+            },
+            bridge=bridge,
+            http_get=lambda url, timeout=15: FakeResponse(200, rss_xml),
+            http_request=lambda *a, **kw: FakeResponse(200, json_data={}),
+        )
+        summary = svc.run_feeds([feed])
+        res_items = summary["feeds"][0]["items"]
+        self.assertEqual(res_items[0]["status"], "filtered")
+        self.assertEqual(res_items[0]["blacklisted_rule"], "被拉黑")
+        self.assertEqual(res_items[1]["status"], "exists")  # 已入库优先，不被关键词黑名单覆盖
+        self.assertEqual(res_items[1]["blacklisted_rule"], "")
+        self.assertEqual(res_items[2]["status"], "subscribed")
+        self.assertEqual(len(bridge.created), 1)
+        self.assertFalse(any("600001" in k for k in summary["newly_subscribed_keys"]))
+
+        # 4. API 端点一键屏蔽 & 取消屏蔽 + 配置持久化 + 本地缓存同步更新
+        plugin = RankingSubscribe()
+        saved_cfgs = []
+        plugin.update_config = lambda cfg: saved_cfgs.append(dict(cfg))
+        plugin.save_data(plugin._DATA_KEY_LATEST, summary)
+        plugin.init_plugin({"enabled": True, "blacklist_keywords": "", "blacklist_hide_cards": True})
+        api_paths = {e["path"] for e in plugin.get_api()}
+        self.assertIn("/blacklist_add", api_paths)
+        self.assertIn("/blacklist_remove", api_paths)
+
+        add_resp = plugin.api_blacklist_add({"title": "正常新片", "tmdb_id": "600003"})
+        self.assertTrue(add_resp["success"])
+        self.assertEqual(add_resp["data"]["rule"], "tmdb:600003 # 正常新片")
+        self.assertEqual(add_resp["data"]["blacklist_count"], 1)
+        self.assertEqual(len(saved_cfgs), 1)
+
+        # 未入库/未订阅卡片立即同步标记；已订阅状态卡片（600003 当前是 subscribed）保持 subscribed
+        add_resp2 = plugin.api_blacklist_add({"title": "被拉黑的新片", "tmdb_id": "600001"})
+        self.assertTrue(add_resp2["success"])
+        self.assertEqual(add_resp2["data"]["blacklist_count"], 2)
+
+        rem_resp = plugin.api_blacklist_remove({"rule": "tmdb:600001 # 被拉黑的新片", "title": "被拉黑的新片", "tmdb_id": "600001"})
+        self.assertTrue(rem_resp["success"])
+        self.assertEqual(rem_resp["data"]["blacklist_count"], 1)
+        latest_after = plugin.get_data(plugin._DATA_KEY_LATEST)
+        self.assertEqual(latest_after["feeds"][0]["items"][0]["status"], "skipped")
+        self.assertEqual(latest_after["feeds"][0]["items"][0]["blacklisted_rule"], "")
+
+        state_resp = plugin.api_state()
+        self.assertEqual(state_resp["data"]["blacklist_count"], 1)
+        self.assertTrue(state_resp["data"]["blacklist_hide_cards"])
 
 
 if __name__ == "__main__":

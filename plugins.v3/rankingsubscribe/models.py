@@ -167,6 +167,7 @@ class RankingItem:
     source_feeds: List[str] = field(default_factory=list)
     status: str = "pending"  # subscribed / exists / filtered / failed / pending_confirm / skipped
     reason: str = ""
+    blacklisted_rule: str = ""
 
     def dedup_keys(self) -> List[str]:
         """

@@ -27,6 +27,9 @@
               <strong>{{ t.label }}</strong>
               <small>{{ t.sub }}</small>
             </span>
+            <span v-if="t.key === 'blacklist' && blacklistRuleItems.length > 0" class="rsc-nav-count rsc-nav-count--bl">
+              {{ blacklistRuleItems.length }}
+            </span>
           </button>
         </div>
 
@@ -223,6 +226,16 @@
                       <small v-else>未开启 · 可在「基础与 Worker」按需开启，避免院线片提前空挂</small>
                     </div>
                   </li>
+                  <li>
+                    <span class="rsc-guard-ico" :class="{ 'is-off': !blacklistRuleItems.length }">{{ blacklistRuleItems.length ? '✓' : '○' }}</span>
+                    <div>
+                      <strong>订阅黑名单</strong>
+                      <small v-if="blacklistRuleItems.length">
+                        已配置 {{ blacklistRuleItems.length }} 条规则 · {{ form.blacklist_hide_cards ? '海报墙自动隐藏' : '海报墙标记「已屏蔽」' }}
+                      </small>
+                      <small v-else>未配置 · 可在「订阅黑名单」或海报墙卡片悬停一键屏蔽</small>
+                    </div>
+                  </li>
                 </ul>
               </section>
             </div>
@@ -336,6 +349,83 @@
                 rows="3"
                 placeholder="例如：我的精选电影|movie|tmdb|https://example.com/rss.xml|10|1"
               ></textarea>
+            </div>
+          </div>
+
+          <!-- Tab 1.5: 订阅黑名单 -->
+          <div v-else-if="tab === 'blacklist'" class="rsc-bl-wrap">
+            <label class="rsc-switch">
+              <input v-model="form.blacklist_hide_cards" type="checkbox" />
+              <span>
+                <strong>在海报墙隐藏黑名单条目</strong>
+                <small>关闭时保留卡片并显示灰色「已屏蔽」角标（可随时取消屏蔽或手动订阅）；开启后在海报墙直接隐藏</small>
+              </span>
+            </label>
+
+            <div class="rsc-bl-add-row">
+              <input
+                v-model.trim="blacklistDraft"
+                type="text"
+                class="rsc-bl-input"
+                placeholder="输入片名、关键词（空格表且条件）或 tmdb:12345，回车添加…"
+                @keydown.enter.prevent="addBlacklistDraft"
+              />
+              <button type="button" class="rsc-btn rsc-btn--primary" :disabled="!blacklistDraft" @click="addBlacklistDraft">
+                + 添加规则
+              </button>
+            </div>
+
+            <section class="rsc-bl-card">
+              <div class="rsc-bl-card-head">
+                <div class="rsc-bl-card-title">
+                  <strong>已生效黑名单规则</strong>
+                  <span class="rsc-cat-meta" :class="{ 'has-selected': blacklistRuleItems.length > 0 }">
+                    {{ blacklistRuleItems.length }} 条
+                  </span>
+                </div>
+                <button
+                  v-if="blacklistRuleItems.length > 0"
+                  type="button"
+                  class="rsc-cat-clear"
+                  @click="clearBlacklistRules"
+                >
+                  清空全部
+                </button>
+              </div>
+
+              <div v-if="!blacklistRuleItems.length" class="rsc-bl-empty">
+                当前暂无黑名单规则。可在上方输入片名/关键词添加，或在海报墙卡片右上角直接点「屏蔽」。
+              </div>
+              <div v-else class="rsc-bl-tags">
+                <span v-for="entry in blacklistRuleItems" :key="entry.raw" class="rsc-bl-tag" :title="entry.raw">
+                  <span class="rsc-bl-tag-main">{{ entry.label }}</span>
+                  <small v-if="entry.sub" class="rsc-bl-tag-sub">{{ entry.sub }}</small>
+                  <button
+                    type="button"
+                    class="rsc-bl-tag-del"
+                    aria-label="移除规则"
+                    @click="removeBlacklistLine(entry.raw)"
+                  >
+                    ✕
+                  </button>
+                </span>
+              </div>
+            </section>
+
+            <div class="rsc-field">
+              <label>批量规则编辑（每行一条，# 开头为注释，与上方标签实时同步）</label>
+              <textarea
+                v-model="form.blacklist_keywords"
+                rows="6"
+                placeholder="示例：&#10;小猪佩奇&#10;韩国 综艺&#10;tmdb:123456 # 某部不想看的剧&#10;douban:35295960&#10;regex:第[一二]季"
+              ></textarea>
+            </div>
+
+            <div class="rsc-bl-guide">
+              <span><b>片名 / 关键词</b>：不区分大小写，如 <code>真人秀</code></span>
+              <span><b>空格「且」条件</b>：如 <code>日本 恐怖</code>（同时包含才屏蔽）</span>
+              <span><b>精准 ID</b>：<code>tmdb:</code> / <code>douban:</code> / <code>bgm:</code> / <code>imdb:</code></span>
+              <span><b>高级前缀</b>：<code>regex:</code> 正则 · <code>case:</code> 区分大小写</span>
             </div>
           </div>
 
@@ -559,6 +649,7 @@ function toggleAllCategories() {
 const generalTabs = [
   { key: 'overview', icon: '▦', label: '运行总览', sub: '运行链路与统计概览', desc: '查看榜单刷新、识别、订阅和记录写入的运行状态' },
   { key: 'basic', icon: '⚙', label: '基础与 Worker', sub: '域名、令牌与刷新计划', desc: '连接自建 RSS Worker 并配置定时刷新与筛选参数' },
+  { key: 'blacklist', icon: '⊘', label: '订阅黑名单', sub: '屏蔽不想自动订阅的作品', desc: '命中黑名单的作品不会自动订阅，支持片名、关键词、平台 ID 与正则规则' },
 ]
 
 const sourceTabs = [
@@ -624,6 +715,8 @@ const form = reactive({
   enabled_movie_feeds: [],
   enabled_tv_feeds: [],
   custom_feeds_text: '',
+  blacklist_keywords: '',
+  blacklist_hide_cards: false,
   bgm_enabled: true,
   bgm_api_base: 'https://api.bgm.tv',
   bgm_access_token: '',
@@ -634,6 +727,55 @@ const form = reactive({
   bgm_only_current_season: false,
   enabled_bgm_feeds: [],
 })
+
+const blacklistDraft = ref('')
+
+const blacklistRuleItems = computed(() => {
+  const lines = String(form.blacklist_keywords || '').split(/\r?\n/)
+  const out = []
+  const seen = new Set()
+  for (const line of lines) {
+    const raw = line.trim()
+    if (!raw || raw.startsWith('#')) continue
+    const idMatch = raw.match(/^(tmdb|douban|bgm|bangumi|imdb)\s*[:：]\s*([A-Za-z0-9_-]+)(?:\s+#\s*(.*))?$/i)
+    let key = raw.toLowerCase()
+    let label = raw
+    let sub = ''
+    if (idMatch) {
+      const pfx = idMatch[1].toLowerCase() === 'bangumi' ? 'bgm' : idMatch[1].toLowerCase()
+      const idVal = idMatch[2]
+      const note = String(idMatch[3] || '').trim()
+      key = `${pfx}:${idVal.toLowerCase()}`
+      label = note || `${pfx}:${idVal}`
+      sub = note ? `${pfx}:${idVal}` : ''
+    }
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ raw, label, sub, key })
+  }
+  return out
+})
+
+function addBlacklistDraft() {
+  const val = blacklistDraft.value.trim()
+  if (!val) return
+  const exists = blacklistRuleItems.value.some(it => it.raw.toLowerCase() === val.toLowerCase())
+  if (!exists) {
+    const cur = String(form.blacklist_keywords || '').replace(/\s+$/, '')
+    form.blacklist_keywords = cur ? `${cur}\n${val}` : val
+  }
+  blacklistDraft.value = ''
+}
+
+function removeBlacklistLine(rawRule) {
+  const target = String(rawRule || '').trim()
+  const lines = String(form.blacklist_keywords || '').split(/\r?\n/)
+  form.blacklist_keywords = lines.filter(line => line.trim() !== target).join('\n').replace(/^\n+|\n+$/g, '')
+}
+
+function clearBlacklistRules() {
+  form.blacklist_keywords = ''
+}
 
 function inferCategory(item, bucket) {
   if (item.category) return item.category
@@ -1518,7 +1660,83 @@ onBeforeUnmount(() => themeObserver?.disconnect())
 }
 .rsc-root.rsc-root--dark .rsc-hero-kpis,
 .rsc-root.rsc-root--dark .rsc-src-card,
-.rsc-root.rsc-root--dark .rsc-bento-card { background: #1a2130; border-color: rgba(226, 232, 240, 0.12); }
+.rsc-root.rsc-root--dark .rsc-bento-card,
+.rsc-root.rsc-root--dark .rsc-bl-card { background: #1a2130; border-color: rgba(226, 232, 240, 0.12); }
+
+/* 订阅黑名单 */
+.rsc-nav-count--bl { background: rgba(239, 68, 68, 0.14); color: #dc2626; }
+.rsc-bl-wrap { display: flex; flex-direction: column; gap: 13px; }
+.rsc-bl-add-row { display: flex; gap: 10px; align-items: center; }
+.rsc-bl-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--rs-border);
+  background: var(--rs-soft);
+  color: var(--rs-fg);
+  border-radius: 9px;
+  padding: 9px 12px;
+  font-size: 13px;
+  outline: none;
+}
+.rsc-bl-input:focus { border-color: var(--rs-primary); }
+.rsc-root.rsc-root--dark .rsc-bl-input { background: #1d2430; color: #eef2f7; border-color: rgba(226, 232, 240, 0.16); }
+
+.rsc-bl-card {
+  border: 1px solid var(--rs-border);
+  border-radius: 13px;
+  background: var(--rs-bg);
+  padding: 13px 15px;
+}
+.rsc-bl-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.rsc-bl-card-title { display: flex; align-items: center; gap: 8px; }
+.rsc-bl-card-title strong { font-size: 13px; font-weight: 700; }
+.rsc-bl-empty { font-size: 12px; color: var(--rs-muted); padding: 6px 0 2px; }
+.rsc-bl-tags { display: flex; flex-wrap: wrap; gap: 7px; }
+.rsc-bl-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, #ef4444 26%, var(--rs-border));
+  background: color-mix(in srgb, #ef4444 7%, var(--rs-bg));
+  font-size: 12px;
+}
+.rsc-bl-tag-main { font-weight: 600; color: var(--rs-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; }
+.rsc-bl-tag-sub { font-size: 10px; color: var(--rs-muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.rsc-bl-tag-del {
+  border: 0;
+  background: transparent;
+  color: var(--rs-muted);
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1;
+  padding: 2px 3px;
+  border-radius: 50%;
+}
+.rsc-bl-tag-del:hover { color: #dc2626; background: rgba(239, 68, 68, 0.14); }
+.rsc-bl-guide {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 14px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--rs-soft);
+  border: 1px solid var(--rs-border);
+  font-size: 11px;
+  color: var(--rs-muted);
+}
+.rsc-bl-guide b { color: var(--rs-fg); font-weight: 650; }
+.rsc-bl-guide code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--rs-bg);
+  border: 1px solid var(--rs-border);
+  color: var(--rs-fg);
+}
 
 @media (max-width: 960px) {
   .rsc-hero { flex-direction: column; align-items: stretch; }
