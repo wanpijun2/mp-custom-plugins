@@ -136,6 +136,7 @@ from .service import (
     format_summary_notification,
     match_blacklist_item,
     parse_blacklist_rules,
+    prune_recognize_fail_cache,
     prune_release_cache,
     remove_blacklist_rules_text,
     subscribe_history_keys,
@@ -144,13 +145,13 @@ from .ui import _resolve_poster_url, build_form
 
 
 _SEASON_SUFFIX_RE = re.compile(
-    r"(?:\s*(?:第\s*[一二三四五六七八九十百0-9]+\s*季|Season\s*\d+|S\d{1,2}))+\s*$",
+    r"(?:\s*(?:第\s*[一二三四五六七八九十百0-9]+\s*(?:季|部分)|Season\s*\d+|\d{1,2}(?:st|nd|rd|th)\s+Season|Part\s*\d+|Cour\s*\d+|S\d{1,2}|[\u2160-\u216b\u2170-\u217b]))+\s*$",
     re.IGNORECASE,
 )
 
 
 def _strip_season_title(title: str) -> str:
-    """去掉剧集标题末尾的“第二季 / 第2季 / S02 / Season 2”等季号后缀，用于 TMDB 反查与订阅对齐。"""
+    """去掉剧集标题末尾的季号或分割放送后缀（第二季 / 第2部分 / 3rd Season / Part 2 / S02 / Ⅱ），用于 TMDB 反查与订阅对齐。"""
     raw = str(title or "").strip()
     cleaned = _SEASON_SUFFIX_RE.sub("", raw).strip()
     return cleaned or raw
@@ -352,10 +353,12 @@ class _MoviePilotV3Bridge:
             else:
                 season = 1
 
-        # 剧集组（TMDB Episode Group type=6）回退：
+        # 剧集组（TMDB Episode Group type=6）回退与目标季集数预检：
         # 针对《药屋少女的呢喃》《冰之城墙》等在 TMDB 标准季表把多季合并进 S1 的长篇番剧，
-        # 当目标季在标准季表无集数时，自动尝试匹配的 type=6 剧集组重新识别，确保查重与建订阅使用完整身份。
+        # 当目标季在标准季表无集数时，自动尝试匹配的 type=6 剧集组重新识别，确保查重与建订阅使用完整身份；
+        # 若标准季表与剧集组均尚未录入目标季集数（如未开播新番），标记 season_episodes_ready=False 供上层跳过等待。
         episode_group = ""
+        season_episodes_ready = True
         if rec_type == "tv" and tmdb_id and season and tmdb_mediainfo is not None:
             if (
                 not _has_season_episodes(tmdb_mediainfo, season)
@@ -386,6 +389,7 @@ class _MoviePilotV3Bridge:
                     )
             if _has_season_episodes(tmdb_mediainfo, season):
                 episode_group = str(getattr(tmdb_mediainfo, "episode_group", None) or "").strip()
+                season_episodes_ready = True
             else:
                 cand_groups = _candidate_season_episode_group_ids(tmdb_mediainfo, int(season))
                 base_title = _strip_season_title(
@@ -393,6 +397,7 @@ class _MoviePilotV3Bridge:
                     or getattr(mediainfo, "title", None)
                     or item.title
                 )
+                matched_eg = False
                 for eg_id in cand_groups:
                     try:
                         eg_meta = MetaInfo(title=base_title)
@@ -416,10 +421,13 @@ class _MoviePilotV3Bridge:
                     if eg_info and _has_season_episodes(eg_info, season):
                         tmdb_mediainfo = eg_info
                         episode_group = str(getattr(eg_info, "episode_group", None) or eg_id).strip()
+                        matched_eg = True
                         logger.info(
                             f"[榜单订阅助手] 「{base_title}」第 {int(season)} 季在 TMDB 标准季表无集数，已自动匹配剧集组 {episode_group}"
                         )
                         break
+                if not matched_eg and isinstance(getattr(tmdb_mediainfo, "seasons", None), dict):
+                    season_episodes_ready = False
 
         primary_mi = tmdb_mediainfo or mediainfo
         alt_mi = mediainfo if mediainfo is not primary_mi else None
@@ -457,6 +465,7 @@ class _MoviePilotV3Bridge:
             "vote_count": getattr(mediainfo, "vote_count", None) or getattr(primary_mi, "vote_count", None),
             "season": season,
             "episode_group": episode_group,
+            "season_episodes_ready": season_episodes_ready,
             "airing_status": airing_status,
             "mp_detail_path": mp_detail,
             "confident": confident,
@@ -580,7 +589,7 @@ class RankingSubscribe(_PluginBase):
     plugin_name = "榜单订阅助手"
     plugin_desc = "聚合 TMDB RSS、豆瓣榜单与 BangumiTV 官方 API，支持电影/剧集/动漫/综艺跨榜去重与自动订阅。"
     plugin_icon = "https://raw.githubusercontent.com/wanpijun2/mp-custom-plugins/main/icons/rankingsubscribe_icon.png"
-    plugin_version = "3.6.8"
+    plugin_version = "3.6.9"
     plugin_author = "wanpijun2"
     author_url = "https://github.com/wanpijun2/mp-custom-plugins"
     plugin_config_prefix = "rankingsubscribe_"
@@ -594,6 +603,7 @@ class RankingSubscribe(_PluginBase):
     _DATA_KEY_SUBSCRIBED_KEYS = "subscribed_keys"
     _DATA_KEY_PENDING = "pending_confirm"
     _DATA_KEY_RELEASE_CACHE = "movie_release_cache"
+    _DATA_KEY_RECOGNIZE_FAIL_CACHE = "recognize_fail_cache"
 
     def __init__(self):
         super().__init__()
@@ -939,6 +949,8 @@ class RankingSubscribe(_PluginBase):
         self,
         release_cache: Optional[Dict[str, Dict[str, Any]]] = None,
         stop_event: Optional[threading.Event] = None,
+        recognize_fail_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+        bypass_fail_cooldown: bool = False,
     ) -> RankingSyncService:
         proxies = getattr(settings, "PROXY", None)
         req_timeout = int(self._config.get("request_timeout") or 15)
@@ -990,6 +1002,8 @@ class RankingSubscribe(_PluginBase):
             release_cache=release_cache,
             tmdb_release_fetcher=tmdb_release_fetcher if tmdb_api_key else None,
             stop_event=stop_event if stop_event is not None else self._stop_event,
+            recognize_fail_cache=recognize_fail_cache,
+            bypass_fail_cooldown=bypass_fail_cooldown,
         )
 
     def _load_subscribed_keys(self) -> List[str]:
@@ -1033,6 +1047,7 @@ class RankingSubscribe(_PluginBase):
         send_notify: bool = True,
         expected_gen: Optional[int] = None,
         run_stop_event: Optional[threading.Event] = None,
+        bypass_fail_cooldown: bool = False,
     ) -> Dict[str, Any]:
         cur_gen, cur_stop = self._current_generation()
         gen = cur_gen if expected_gen is None else expected_gen
@@ -1045,10 +1060,19 @@ class RankingSubscribe(_PluginBase):
             if self._is_generation_stale(gen, stop_evt):
                 return {"success": False, "message": "插件已停止或已重载，任务已取消"}
             release_cache = self.get_data(self._DATA_KEY_RELEASE_CACHE) or {}
+            recognize_fail_cache = self.get_data(self._DATA_KEY_RECOGNIZE_FAIL_CACHE) or {}
             try:
-                service = self._build_service(release_cache=release_cache, stop_event=stop_evt)
+                service = self._build_service(
+                    release_cache=release_cache,
+                    stop_event=stop_evt,
+                    recognize_fail_cache=recognize_fail_cache,
+                    bypass_fail_cooldown=bypass_fail_cooldown,
+                )
             except TypeError:
-                service = self._build_service(release_cache=release_cache)
+                try:
+                    service = self._build_service(release_cache=release_cache, stop_event=stop_evt)
+                except TypeError:
+                    service = self._build_service(release_cache=release_cache)
             existing_pending = self.get_data(self._DATA_KEY_PENDING) or []
             prev_sub_keys = self._load_subscribed_keys()
             summary = service.run_feeds(
@@ -1060,10 +1084,15 @@ class RankingSubscribe(_PluginBase):
                 logger.info("[榜单订阅助手] 插件已停用或重载，放弃写入旧代任务的缓存与通知")
                 return {"success": False, "message": "插件已停止或已重载，刷新任务已中止"}
             self._record_subscribed_keys(summary.get("newly_subscribed_keys") or [])
-            if service.release_cache_dirty:
+            if getattr(service, "release_cache_dirty", False):
                 self.save_data(
                     self._DATA_KEY_RELEASE_CACHE,
                     prune_release_cache(service.release_cache, max_entries=2000),
+                )
+            if getattr(service, "recognize_fail_cache_dirty", False):
+                self.save_data(
+                    self._DATA_KEY_RECOGNIZE_FAIL_CACHE,
+                    prune_recognize_fail_cache(service.recognize_fail_cache, max_entries=1000),
                 )
 
             # 合并到 latest_summary（单榜/单区刷新时保留其他已启用榜单最新状态，同时清理已停用的旧榜缓存）
@@ -1185,6 +1214,7 @@ class RankingSubscribe(_PluginBase):
                 send_notify=send_notify,
                 expected_gen=gen,
                 run_stop_event=stop_evt,
+                bypass_fail_cooldown=True,
             )
 
         self._spawn_bg_thread(_worker, name="RankingSubscribe-ManualSync")
@@ -1970,6 +2000,9 @@ class RankingSubscribe(_PluginBase):
             return self._resp(True, f"《{title}》已在媒体库中", {"status": "exists"})
         if bridge.subscribe_exists(recognized, item):
             return self._resp(True, f"《{title}》已在订阅列表中", {"status": "subscribed"})
+        if recognized.get("media_type") == "tv" and recognized.get("season_episodes_ready") is False:
+            s_label = f"第 {int(recognized['season'])} 季" if recognized.get("season") else "目标季"
+            return self._resp(False, f"《{title}》{s_label}在 TMDB 尚未录入集数，暂无法创建订阅，待建季后再试")
 
         ok, msg = bridge.add_subscribe(recognized, item)
         if not ok:
@@ -2234,6 +2267,10 @@ class RankingSubscribe(_PluginBase):
             self.save_data(self._DATA_KEY_PENDING, remaining)
             self._sync_latest_card_status(pk, item.title, item.year, "subscribed", "已在订阅列表中")
             return self._resp(True, f"《{title}》已在订阅列表中，已移出待确认列表", {"status": "subscribed"})
+
+        if recognized.get("media_type") == "tv" and recognized.get("season_episodes_ready") is False:
+            s_label = f"第 {int(recognized['season'])} 季" if recognized.get("season") else "目标季"
+            return self._resp(False, f"《{title}》{s_label}在 TMDB 尚未录入集数，暂无法创建订阅，待建季后再试")
 
         ok, msg = bridge.add_subscribe(recognized, item)
         if ok:

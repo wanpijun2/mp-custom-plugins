@@ -103,7 +103,7 @@ mp-custom-plugins/
 │   ├── ui.py                           # 默认配置与海报代理工具
 │   └── dist/                           # 构建后的内容哈希前端联邦产物
 ├── tests/
-│   ├── test_ranking_subscribe.py       # 自动化单元测试（19 项全覆盖）
+│   ├── test_ranking_subscribe.py       # 自动化单元测试（20 项全覆盖）
 │   └── smoke_plugin_routes.py          # 无容器时的 V3 路由契约烟测
 └── .github/workflows/test.yml          # 单测、编译、烟测与前端构建 CI
 ```

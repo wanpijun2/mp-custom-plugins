@@ -385,6 +385,23 @@ def prune_release_cache(
     return dict(ordered[:max_entries])
 
 
+DEFAULT_RECOGNIZE_FAIL_COOLDOWN_HOURS = 24
+
+
+def prune_recognize_fail_cache(
+    cache: Dict[str, Dict[str, Any]], max_entries: int = 1000
+) -> Dict[str, Dict[str, Any]]:
+    """限制识别失败冷却缓存体积，按 failed_at 保留最近 max_entries 条。"""
+    if not isinstance(cache, dict) or len(cache) <= max_entries:
+        return dict(cache) if isinstance(cache, dict) else {}
+    ordered = sorted(
+        ((str(k), v) for k, v in cache.items() if isinstance(v, dict)),
+        key=lambda kv: str(kv[1].get("failed_at") or ""),
+        reverse=True,
+    )
+    return dict(ordered[:max_entries])
+
+
 _ID_RULE_RE = re.compile(
     r"^(tmdb|douban|bgm|bangumi|imdb)\s*[:：]\s*([A-Za-z0-9_-]+)(?:\s+#.*)?$",
     re.IGNORECASE,
@@ -604,6 +621,9 @@ class RankingSyncService:
         tmdb_release_fetcher: Optional[Callable[[str], Optional[Dict[str, Any]]]] = None,
         today_fn: Optional[Callable[[], date]] = None,
         stop_event: Optional[threading.Event] = None,
+        recognize_fail_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+        bypass_fail_cooldown: bool = False,
+        now_fn: Optional[Callable[[], datetime]] = None,
     ):
         self.config = config
         self.bridge = bridge
@@ -615,8 +635,20 @@ class RankingSyncService:
         )
         self.release_cache_dirty: bool = False
         self._release_cache_lock = threading.Lock()
+        self.recognize_fail_cache: Dict[str, Dict[str, Any]] = (
+            dict(recognize_fail_cache) if isinstance(recognize_fail_cache, dict) else {}
+        )
+        self.recognize_fail_cache_dirty: bool = False
+        self.bypass_fail_cooldown: bool = bool(bypass_fail_cooldown)
+        self.fail_cooldown_hours: int = _parse_int_clamped(
+            config.get("recognize_fail_cooldown_hours"),
+            default=DEFAULT_RECOGNIZE_FAIL_COOLDOWN_HOURS,
+            min_val=0,
+            max_val=168,
+        )
         self.tmdb_release_fetcher = tmdb_release_fetcher
         self.today_fn = today_fn
+        self.now_fn = now_fn
         self.stop_event = stop_event
         self.bgm_client = BangumiClient(
             api_base=config.get("bgm_api_base") or DEFAULT_BANGUMI_API_BASE,
@@ -624,6 +656,68 @@ class RankingSyncService:
             http_request=http_request,
             timeout=int(config.get("request_timeout") or 15),
         )
+
+    def _current_dt(self) -> datetime:
+        if callable(self.now_fn):
+            return self.now_fn()
+        return datetime.now()
+
+    def _is_fail_entry_cooling(self, entry: Any) -> bool:
+        if self.fail_cooldown_hours <= 0 or not isinstance(entry, dict):
+            return False
+        failed_raw = str(entry.get("failed_at") or "").strip()
+        if not failed_raw:
+            return False
+        try:
+            failed_dt = datetime.strptime(failed_raw, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return False
+        age_hours = (self._current_dt() - failed_dt).total_seconds() / 3600.0
+        return 0 <= age_hours < self.fail_cooldown_hours
+
+    def _find_fail_cooldown(self, item: RankingItem) -> Optional[Dict[str, Any]]:
+        if self.bypass_fail_cooldown or self.fail_cooldown_hours <= 0 or not self.recognize_fail_cache:
+            return None
+        for k in item.dedup_keys():
+            entry = self.recognize_fail_cache.get(k)
+            if self._is_fail_entry_cooling(entry):
+                return entry
+        return None
+
+    def _record_recognize_failure(self, item: RankingItem, reason: str = "") -> None:
+        if self.fail_cooldown_hours <= 0:
+            return
+        keys = item.dedup_keys()
+        if not keys:
+            return
+        now_str = self._current_dt().strftime("%Y-%m-%d %H:%M:%S")
+        for k in keys:
+            prev = self.recognize_fail_cache.get(k)
+            prev_cnt = int(prev.get("count") or 0) if isinstance(prev, dict) else 0
+            self.recognize_fail_cache[k] = {
+                "failed_at": now_str,
+                "title": str(item.title or "")[:80],
+                "source": str(item.source or ""),
+                "reason": str(reason or "")[:120],
+                "count": prev_cnt + 1,
+            }
+        self.recognize_fail_cache_dirty = True
+
+    def _clear_recognize_failure(self, item: RankingItem) -> None:
+        if not self.recognize_fail_cache:
+            return
+        removed = False
+        for k in item.dedup_keys():
+            if k in self.recognize_fail_cache:
+                self.recognize_fail_cache.pop(k, None)
+                removed = True
+        if removed:
+            self.recognize_fail_cache_dirty = True
+
+    @staticmethod
+    def _register_seen(item: RankingItem, seen_map: Dict[str, RankingItem]) -> None:
+        for k in item.dedup_keys():
+            seen_map[k] = item
 
     def _is_stopped(self) -> bool:
         return bool(self.stop_event is not None and self.stop_event.is_set())
@@ -800,6 +894,7 @@ class RankingSyncService:
     ) -> Dict[int, Optional[Dict[str, Any]]]:
         """并发调用 bridge.recognize 提速（单榜最多 4 并发），不改变后续串行去重与订阅顺序。"""
         candidates: List[Tuple[int, RankingItem]] = []
+        batch_seen_keys: Set[str] = set()
         for idx, item in enumerate(raw_items):
             if only_movie and item.media_type != "movie":
                 continue
@@ -809,6 +904,12 @@ class RankingSyncService:
                 continue
             if self._find_duplicate(item, seen_map) is not None:
                 continue
+            if self._find_fail_cooldown(item) is not None:
+                continue
+            keys = item.dedup_keys()
+            if keys and any(k in batch_seen_keys for k in keys):
+                continue
+            batch_seen_keys.update(keys)
             candidates.append((idx, item))
 
         if len(candidates) <= 1:
@@ -1019,6 +1120,38 @@ class RankingSyncService:
             record.exists_count += 1
             return
 
+        # 3.5 跨天识别失败冷却（定时刷新跳过近期持续无法识别的条目，手动刷新自动穿透重试）
+        cooldown_entry = self._find_fail_cooldown(item)
+        if cooldown_entry is not None:
+            bl_hit = match_blacklist_item(item, blacklist_rules or [])
+            if bl_hit:
+                item.status = "filtered"
+                item.blacklisted_rule = bl_hit
+                item.reason = f"命中黑名单：{bl_hit}"
+                record.filtered_count += 1
+                self._register_seen(item, seen_map)
+                return
+            if feed.source == SOURCE_BANGUMI:
+                item.status = "pending_confirm"
+                item.reason = f"近期未能可靠匹配 MoviePilot 媒体，{self.fail_cooldown_hours} 小时内冷却跳过（手动刷新可重试）"
+                record.pending_confirm_count += 1
+                pkey = item.primary_key()
+                pending_confirm.setdefault(
+                    pkey,
+                    {
+                        "primary_key": pkey,
+                        "feed_id": feed.id,
+                        "feed_name": feed.name,
+                        "item": item.to_dict(),
+                    },
+                )
+            else:
+                item.status = "skipped"
+                item.reason = f"近期识别失败，{self.fail_cooldown_hours} 小时内冷却跳过（手动刷新可重试）"
+                record.exists_count += 1
+            self._register_seen(item, seen_map)
+            return
+
         # 4. 调用 MoviePilot 标准媒体识别（优先复用并发预识别结果）
         recognized = pre_recognized if has_pre_recognized else self.bridge.recognize(item)
         if not recognized:
@@ -1028,7 +1161,9 @@ class RankingSyncService:
                 item.blacklisted_rule = bl_hit
                 item.reason = f"命中黑名单：{bl_hit}"
                 record.filtered_count += 1
+                self._register_seen(item, seen_map)
                 return
+            self._record_recognize_failure(item, "无法匹配 MoviePilot 元数据")
             if feed.source == SOURCE_BANGUMI:
                 item.status = "pending_confirm"
                 item.reason = "未能可靠匹配 MoviePilot 媒体，已转入待确认列表"
@@ -1045,6 +1180,7 @@ class RankingSyncService:
                 item.reason = "无法匹配 MoviePilot 元数据"
                 record.failed_count += 1
                 failed_items.append({"feed_id": feed.id, "feed_name": feed.name, "item": item.to_dict()})
+            self._register_seen(item, seen_map)
             return
 
         # 识别置信度低（如 Bangumi 无精确 ID 仅模糊匹配）进入待确认池，不创建错误订阅
@@ -1055,7 +1191,9 @@ class RankingSyncService:
                 item.blacklisted_rule = bl_hit
                 item.reason = f"命中黑名单：{bl_hit}"
                 record.filtered_count += 1
+                self._register_seen(item, seen_map)
                 return
+            self._record_recognize_failure(item, "匹配置信度不足")
             item.status = "pending_confirm"
             item.reason = "匹配置信度不足，请手动确认后订阅"
             record.pending_confirm_count += 1
@@ -1067,10 +1205,16 @@ class RankingSyncService:
                 "item": item.to_dict(),
                 "candidate": {k: v for k, v in recognized.items() if not str(k).startswith("_")},
             }
+            self._register_seen(item, seen_map)
             return
 
+        # 识别成功时清理可能残留的历史失败冷却记录（识别前与合并后双键清理），
+        # 同时记录合并前的原始去重键（例如豆瓣条目识别前未带 season），避免跨榜同条目重复触发识别。
+        pre_merge_keys = item.dedup_keys()
+        self._clear_recognize_failure(item)
         record.recognized_count += 1
         self._merge_recognized(item, recognized, feed)
+        self._clear_recognize_failure(item)
         if item.media_type == "movie" and item.tmdb_id:
             self._apply_movie_release_info(item)
 
@@ -1103,7 +1247,9 @@ class RankingSyncService:
             record.exists_count += 1
             return
 
-        # 注册到本轮去重索引
+        # 注册到本轮去重索引（同时登记合并前与合并后键，防止无季号原始条目跨榜重复识别）
+        for k in pre_merge_keys:
+            seen_map.setdefault(k, item)
         for k in item.dedup_keys():
             seen_map[k] = item
 
@@ -1181,6 +1327,15 @@ class RankingSyncService:
                 record.exists_count += 1
                 return
             item.release_gate = "ready"
+
+        # 7.7 剧集目标季集数预检：若 TMDB 标准季表与剧集组均尚未录入目标季集数，先跳过等待建季，
+        # 不强行调核心订阅接口报「未获取到总集数」失败，也不写入取消保护池，待 TMDB 建季后自动重试。
+        if item.media_type == "tv" and recognized.get("season_episodes_ready") is False:
+            item.status = "skipped"
+            s_label = f"第 {int(item.season)} 季" if item.season else "目标季"
+            item.reason = f"TMDB 尚未录入{s_label}集数，等待建季后自动重试"
+            record.exists_count += 1
+            return
 
         # 8. 创建订阅
         ok, msg = self.bridge.add_subscribe(recognized, item)

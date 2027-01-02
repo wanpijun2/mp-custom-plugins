@@ -4,6 +4,7 @@
 
 from dataclasses import dataclass, field, asdict
 import re
+import unicodedata
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -78,13 +79,17 @@ def normalize_title(title: str) -> str:
 
 
 def extract_season_from_text(text: str) -> Optional[int]:
-    """从标题/简介中提取季号，如 S02 / 第2季 / Season 3。"""
+    """
+    从标题/简介中提取季号，如 S02 / 第2季 / Season 3 / 3rd Season / Ⅱ / Ⅲ。
+    明确排除分割放送的「第N部分 / Part N / 前篇 / 后篇」，避免误判为独立新季。
+    """
     if not text:
         return None
     patterns = [
         r"(?i)\bS0?(\d{1,2})\b",
         r"(?i)\bSeason\s*0?(\d{1,2})\b",
-        r"第\s*0?(\d{1,2})\s*[季部]",
+        r"(?i)\b0?(\d{1,2})(?:st|nd|rd|th)\s+Season\b",
+        r"第\s*0?(\d{1,2})\s*(?:季|部(?!分))",
     ]
     for pat in patterns:
         m = re.search(pat, text)
@@ -104,9 +109,21 @@ def extract_season_from_text(text: str) -> Optional[int]:
         "九": 9,
         "十": 10,
     }
-    m_cn = re.search(r"第([一二三四五六七八九十])[季部]", text)
+    m_cn = re.search(r"第([一二三四五六七八九十])(?:季|部(?!分))", text)
     if m_cn:
         return cn_map.get(m_cn.group(1))
+    # 兼容日漫常见 Unicode 罗马数字季号（如 Ⅱ / Ⅲ / Ⅳ），仅匹配结尾或分隔符前的位置
+    m_roman = re.search(
+        r"([\u2160-\u216b\u2170-\u217b])(?=\s*(?:[~～:：—\-（(\[]|$))",
+        text,
+    )
+    if m_roman:
+        try:
+            r_val = int(unicodedata.numeric(m_roman.group(1)))
+            if 1 <= r_val <= 12:
+                return r_val
+        except (TypeError, ValueError):
+            pass
     return None
 
 

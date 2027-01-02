@@ -79,6 +79,7 @@ from rankingsubscribe.bangumi_client import BangumiClient  # noqa: E402
 from rankingsubscribe.models import (  # noqa: E402
     FeedConfig,
     RankingItem,
+    extract_season_from_text,
     mask_url,
     normalize_title,
     sanitize_log_text,
@@ -96,6 +97,7 @@ from rankingsubscribe.service import (  # noqa: E402
     match_blacklist_item,
     parse_blacklist_rules,
     parse_tmdb_release_dates,
+    prune_recognize_fail_cache,
     prune_release_cache,
     remove_blacklist_rules_text,
 )
@@ -2005,6 +2007,246 @@ class TestRankingSubscribe(unittest.TestCase):
         plugin2._async_sync_current_library_status = _capture
         asyncio.run(plugin2.api_state(user))
         self.assertIs(captured["user"], user)
+
+    def test_20_season_part_parsing_missing_season_precheck_and_fail_cooldown(self):
+        from datetime import datetime as _dt
+        import rankingsubscribe as rs_mod
+
+        # 1. 季号解析：排除「第N部分 / Part N / 前篇后篇」，并支持 2nd/3rd Season 与罗马数字 Ⅱ/Ⅲ
+        self.assertEqual(extract_season_from_text("香格里拉边境 第三季"), 3)
+        self.assertIsNone(extract_season_from_text("恶女不才，请多关照 ～雏宫蝶鼠换身传～ 第2部分"))
+        self.assertIsNone(extract_season_from_text("某动画 第二部分"))
+        self.assertIsNone(extract_season_from_text("某动画 Part 2"))
+        self.assertEqual(extract_season_from_text("进击的巨人 Season 4 Part 2"), 4)
+        self.assertEqual(extract_season_from_text("Re:从零开始的异世界生活 3rd Season"), 3)
+        self.assertEqual(extract_season_from_text("测试番剧 Ⅱ"), 2)
+        self.assertEqual(extract_season_from_text("测试番剧Ⅲ ～副标题～"), 3)
+        self.assertEqual(extract_season_from_text("经典系列 第2部"), 2)
+
+        # _strip_season_title 同步剥离分割放送与英文序数/罗马数字后缀，确保反查 TMDB 母剧命中
+        self.assertEqual(
+            rs_mod._strip_season_title("恶女不才，请多关照 ～雏宫蝶鼠换身传～ 第2部分"),
+            "恶女不才，请多关照 ～雏宫蝶鼠换身传～",
+        )
+        self.assertEqual(
+            rs_mod._strip_season_title("Re:从零开始的异世界生活 3rd Season"),
+            "Re:从零开始的异世界生活",
+        )
+        self.assertEqual(rs_mod._strip_season_title("测试番剧 Ⅱ"), "测试番剧")
+        self.assertEqual(rs_mod._strip_season_title("沙丘2"), "沙丘2")
+
+        # 2. TMDB 标准季表与剧集组均无目标季集数时：
+        #    _MoviePilotV3Bridge.recognize 标记 season_episodes_ready=False；
+        #    RankingSyncService 预检跳过（等待建季自动重试），不调用 add_subscribe、不计失败、不入取消保护池。
+        add_calls = []
+
+        class _UnbuiltSeasonMediaChain:
+            def recognize_by_meta(self, metainfo=None, mtype=None, media_source=None, media_id=None, episode_group=None):
+                title = getattr(metainfo, "title", "")
+                if media_source == rs_mod.MediaSource.Bangumi:
+                    return types.SimpleNamespace(
+                        type=rs_mod.MediaType.TV,
+                        bangumi_id=str(media_id or ""),
+                        tmdb_id=None,
+                        title=title,
+                        year="2026",
+                    )
+                if media_source == rs_mod.MediaSource.TMDB:
+                    if "香格里拉边境" in title or media_id == "205050":
+                        return types.SimpleNamespace(
+                            type=rs_mod.MediaType.TV,
+                            tmdb_id="205050",
+                            title="香格里拉边境",
+                            year="2023",
+                            seasons={1: list(range(1, 26)), 2: list(range(1, 26))},
+                            episode_group=None,
+                            episode_groups=[],
+                        )
+                    if "恶女不才" in title or media_id == "286345":
+                        return types.SimpleNamespace(
+                            type=rs_mod.MediaType.TV,
+                            tmdb_id="286345",
+                            title="恶女不才，请多关照",
+                            year="2026",
+                            seasons={1: list(range(1, 13))},
+                            episode_group=None,
+                            episode_groups=[],
+                        )
+                return None
+
+            def media_exists(self, mediainfo=None):
+                return None
+
+        class _StubSubChain:
+            @classmethod
+            def exists(cls, mediainfo=None, meta=None):
+                return False
+
+            def add(self, **kwargs):
+                add_calls.append(kwargs)
+                return 901, "新增订阅成功"
+
+        old_mc = rs_mod.MediaChain
+        old_sc = rs_mod.SubscribeChain
+        try:
+            rs_mod.MediaChain = _UnbuiltSeasonMediaChain
+            rs_mod.SubscribeChain = _StubSubChain
+            bridge = _MoviePilotV3Bridge(username="榜单订阅助手")
+
+            # 香格里拉边境 第三季：TMDB 只有 S1/S2 -> season_episodes_ready=False
+            s3_item = RankingItem(
+                title="香格里拉边境 第三季",
+                year="2026",
+                media_type="tv",
+                season=3,
+                source="bangumi",
+                bangumi_id="6001",
+            )
+            rec_s3 = bridge.recognize(s3_item)
+            self.assertIsNotNone(rec_s3)
+            self.assertEqual(rec_s3["tmdb_id"], "205050")
+            self.assertFalse(rec_s3["season_episodes_ready"])
+
+            # 恶女不才 第2部分：经 BangumiClient 解析为 S1（不再误判 S2） -> season_episodes_ready=True
+            bgm_feed = FeedConfig(
+                id="bgm_s", name="BangumiTV 当季番剧", section="bangumi", source="bangumi",
+                media_type="tv", bgm_kind="season", enabled=True, subscribe=True, limit=10,
+            )
+
+            def _fake_bgm_req(method, url, headers=None, params=None, json=None, timeout=15):
+                return FakeResponse(
+                    200,
+                    json_data={
+                        "data": [
+                            {
+                                "id": 6001,
+                                "name": "シャングリラ・フロンティア 3rd Season",
+                                "name_cn": "香格里拉边境 第三季",
+                                "date": "2026-10-01",
+                                "rating": {"score": 7.9, "total": 500},
+                            },
+                            {
+                                "id": 6002,
+                                "name": "悪女は不才 第2部分",
+                                "name_cn": "恶女不才，请多关照 ～雏宫蝶鼠换身传～ 第2部分",
+                                "date": "2026-10-01",
+                                "rating": {"score": 7.5, "total": 300},
+                            },
+                        ]
+                    },
+                )
+
+            svc = RankingSyncService(
+                config={"auto_subscribe": True},
+                bridge=bridge,
+                http_get=lambda url, timeout=15: FakeResponse(200, ""),
+                http_request=_fake_bgm_req,
+            )
+            summary = svc.run_feeds([bgm_feed])
+            self.assertEqual(summary["failed_count"], 0)
+            self.assertEqual(summary["subscribed_count"], 1)  # 仅《恶女不才》S1 创建订阅
+            items_by_bgm = {it["bangumi_id"]: it for it in summary["feeds"][0]["items"]}
+            self.assertEqual(items_by_bgm["6001"]["status"], "skipped")
+            self.assertIn("尚未录入第 3 季集数", items_by_bgm["6001"]["reason"])
+            self.assertEqual(items_by_bgm["6002"]["status"], "subscribed")
+            self.assertEqual(items_by_bgm["6002"]["season"], 1)
+            self.assertEqual(len(add_calls), 1)
+            self.assertEqual(add_calls[0]["media_id"], "286345")
+            self.assertEqual(add_calls[0]["season"], 1)
+            # 未建季条目不得进入取消保护键，待 TMDB 建季后才能自动重试
+            self.assertFalse(any("205050" in k for k in summary["newly_subscribed_keys"]))
+        finally:
+            rs_mod.MediaChain = old_mc
+            rs_mod.SubscribeChain = old_sc
+
+        # 3. 识别失败同轮跨榜去重 + 24h 跨天失败冷却 + 手动刷新穿透恢复清理
+        rec_calls = []
+        allow_recover = {"ok": False}
+
+        class _FailTrackBridge(FakeMediaBridge):
+            def recognize(self, item):
+                rec_calls.append((item.title, item.douban_id, item.bangumi_id))
+                if allow_recover["ok"] and item.douban_id == "38645712":
+                    return {
+                        "tmdb_id": "778899",
+                        "douban_id": "38645712",
+                        "title": "喜人奇妙夜3",
+                        "year": "2026",
+                        "media_type": "tv",
+                        "season": 3,
+                        "season_episodes_ready": True,
+                        "confident": True,
+                    }
+                return None
+
+        rss_dup_fail = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>豆瓣综艺</title>
+<item><title>喜人奇妙夜3 (2026)</title><link>https://movie.douban.com/subject/38645712/</link><guid>douban-38645712</guid><description>豆瓣 8.0</description></item>
+</channel></rss>"""
+        f_db1 = FeedConfig(
+            id="db_v1", name="豆瓣国内综艺", section="tv", source="douban", media_type="tv",
+            url="https://demo.workers.dev/douban/variety", enabled=True, subscribe=True,
+        )
+        f_db2 = FeedConfig(
+            id="db_v2", name="豆瓣实时热门电视", section="tv", source="douban", media_type="tv",
+            url="https://demo.workers.dev/douban/tv_hot", enabled=True, subscribe=True,
+        )
+
+        # 3a) 首轮刷新：同一失败条目跨 2 个榜单，只调用 1 次 recognize，且只计 1 次失败
+        t0 = _dt(2027, 1, 2, 8, 0, 0)
+        bridge_f = _FailTrackBridge()
+        svc_r1 = RankingSyncService(
+            config={"auto_subscribe": True},
+            bridge=bridge_f,
+            http_get=lambda url, timeout=15: FakeResponse(200, rss_dup_fail),
+            http_request=lambda **kw: FakeResponse(200, json_data={}),
+            recognize_fail_cache={},
+            bypass_fail_cooldown=False,
+            now_fn=lambda: t0,
+        )
+        sum_r1 = svc_r1.run_feeds([f_db1, f_db2])
+        self.assertEqual(len(rec_calls), 1)
+        self.assertEqual(sum_r1["failed_count"], 1)
+        self.assertEqual(sum_r1["feeds"][1]["items"][0]["status"], "failed")
+        self.assertIn("来自多个榜单", sum_r1["feeds"][1]["items"][0]["reason"])
+        self.assertTrue(svc_r1.recognize_fail_cache_dirty)
+        fail_cache = prune_recognize_fail_cache(svc_r1.recognize_fail_cache, max_entries=100)
+        self.assertTrue(any("38645712" in k for k in fail_cache))
+
+        # 3b) 6 小时后定时刷新（冷却期内）：0 次 recognize 调用、0 次失败报错
+        rec_calls.clear()
+        t_cool = _dt(2027, 1, 2, 14, 0, 0)
+        svc_r2 = RankingSyncService(
+            config={"auto_subscribe": True},
+            bridge=bridge_f,
+            http_get=lambda url, timeout=15: FakeResponse(200, rss_dup_fail),
+            http_request=lambda **kw: FakeResponse(200, json_data={}),
+            recognize_fail_cache=fail_cache,
+            bypass_fail_cooldown=False,
+            now_fn=lambda: t_cool,
+        )
+        sum_r2 = svc_r2.run_feeds([f_db1, f_db2])
+        self.assertEqual(len(rec_calls), 0)
+        self.assertEqual(sum_r2["failed_count"], 0)
+        self.assertEqual(sum_r2["feeds"][0]["items"][0]["status"], "skipped")
+        self.assertIn("冷却跳过", sum_r2["feeds"][0]["items"][0]["reason"])
+
+        # 3c) 冷却期内手动刷新（bypass_fail_cooldown=True）且条目恢复可识别：穿透重试成功并清理冷却缓存
+        allow_recover["ok"] = True
+        svc_r3 = RankingSyncService(
+            config={"auto_subscribe": True},
+            bridge=bridge_f,
+            http_get=lambda url, timeout=15: FakeResponse(200, rss_dup_fail),
+            http_request=lambda **kw: FakeResponse(200, json_data={}),
+            recognize_fail_cache=fail_cache,
+            bypass_fail_cooldown=True,
+            now_fn=lambda: t_cool,
+        )
+        sum_r3 = svc_r3.run_feeds([f_db1, f_db2])
+        self.assertEqual(len(rec_calls), 1)
+        self.assertEqual(sum_r3["subscribed_count"], 1)
+        self.assertEqual(sum_r3["failed_count"], 0)
+        self.assertEqual(svc_r3.recognize_fail_cache, {})
 
 
 if __name__ == "__main__":
